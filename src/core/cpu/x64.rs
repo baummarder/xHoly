@@ -23,22 +23,23 @@
 //! |---|---|
 //! | Data movement | `MOV r32/r64, imm` (`B8+r`, `REX.W B8+r`), `MOV r/m, r` (`89`), `MOV r, r/m` (`8B`), `MOV r/m, imm32` (`C7 /0`, sign-extended) |
 //! | Integer ALU | `ADD OR AND SUB XOR CMP` via `83 /n imm8`, `81 /n imm32`, `01/09/21/29/31/39` (r/m ← r), `03/0B/23/2B/33/3B` (r ← r/m) |
+//! | Carry ALU (M43) | `ADC` (`83/81 /2`, `11`, `13`), `SBB` (`83/81 /3`, `19`, `1B`); 32/64-bit, all six arithmetic flags |
 //! | Compare | `TEST r/m, r` (`85`) |
 //! | Shifts (M42) | `SHL r/m, imm8` (`C1 /4`), `SHR r/m, imm8` (`C1 /5`), by 1 (`D1 /4,/5`) and by CL (`D3 /4,/5`); 32/64-bit, Intel count masking |
-//! | Branches | `JMP rel8/rel32` (`EB`, `E9`), `Jcc rel8/rel32` (`70..7F`, `0F 80..8F`), `CALL rel32` (`E8`), `CALL r/m64` (`FF /2`) |
+//! | Branches | `JMP rel8/rel32` (`EB`, `E9`), `Jcc rel8/rel32` (`70..7F`, `0F 80..8F`), `JRCXZ` (`E3`), `LOOP/LOOPE/LOOPNE` (`E2/E1/E0`), `CALL rel32` (`E8`), `CALL r/m64` (`FF /2`) |
 //! | Stack | `PUSH r64` (`50+r`), `POP r64` (`58+r`), `RET` (`C3`) |
 //! | System | `NOP` (`90`), `HLT` (`F4`) |
 //!
 //! Addressing modes: register, `[reg]`, `[reg+disp8/32]`, SIB
-//! (`[reg+index*scale+disp]`) and RIP-relative. `ADC`/`SBB`, byte/word
-//! operands, SAR (`/7`), `LEA`, `INT`/`INT3`, far jumps and the
-//! parity-based jumps `JP`/`JNP` are **not** implemented and fault explicitly.
+//! (`[reg+index*scale+disp]`) and RIP-relative. Byte/word operands,
+//! SAR (`/7`), `LEA`, `INT`/`INT3` and far jumps are **not** implemented
+//! and fault explicitly.
 //!
 //! # Flags
 //!
-//! `CF`, `ZF`, `SF` and `OF` are modelled for the ALU operations above.
-//! `PF`, `AF`, `DF` and `IF` are not modelled — which is exactly why
-//! `JP`/`JNP` fault instead of silently reading an unmodelled flag.
+//! `CF`, `PF`, `AF`, `ZF`, `SF` and `OF` are modelled for arithmetic
+//! operations (M43 added PF/AF and JP/JNP). `DF`, `IF` and `TF` are not
+//! modelled. `FLAG_RESERVED` (bit 1) is always set.
 //!
 //! # Calling-convention seam
 //!
@@ -117,6 +118,10 @@ pub const RETURN_REGISTER: usize = reg::RAX;
 
 /// Carry flag.
 pub const FLAG_CF: u64 = 1 << 0;
+/// Parity flag (even parity of the low result byte; M43).
+pub const FLAG_PF: u64 = 1 << 2;
+/// Auxiliary carry flag (carry/borrow out of bit 3; M43).
+pub const FLAG_AF: u64 = 1 << 4;
 /// Zero flag.
 pub const FLAG_ZF: u64 = 1 << 6;
 /// Sign flag.
@@ -447,6 +452,10 @@ fn mnemonic_for<M: GuestMemory>(
         0x90 => "nop",
         0xF4 => "hlt",
         0xC3 => "ret",
+        0xE3 => "jrcxz",
+        0xE2 => "loop",
+        0xE1 => "loope",
+        0xE0 => "loopne",
         0x50..=0x57 => "push",
         0x58..=0x5F => "pop",
         0xB8..=0xBF => "mov",
@@ -472,6 +481,8 @@ fn mnemonic_for<M: GuestMemory>(
             _ => return None,
         },
         0x01 | 0x03 => "add",
+        0x11 | 0x13 => "adc",
+        0x19 | 0x1B => "sbb",
         0x09 | 0x0B => "or",
         0x21 | 0x23 => "and",
         0x29 | 0x2B => "sub",
@@ -850,10 +861,18 @@ impl X64Cpu {
                     Ok(v) => v,
                     Err(fault) => return Flow::Fault(fault),
                 };
-                match self.alu(reg_field, lhs, immediate, width) {
-                    None => illegal(start, opcode, "unsupported ALU sub-opcode (ADC/SBB)"),
+                // ModRM.reg is an opcode extension here: ignore REX.R.
+                let selector = reg_field & 0x7;
+                // Only ADC (/2) and SBB (/3) consume CF as carry-in.
+                let carry_in = if matches!(selector, 2 | 3) {
+                    self.rflags & FLAG_CF
+                } else {
+                    0
+                };
+                match self.alu_carry(selector, lhs, immediate, width, carry_in) {
+                    None => illegal(start, opcode, "unsupported ALU sub-opcode"),
                     Some(result) => {
-                        if reg_field != 7 {
+                        if selector != 7 {
                             // CMP does not write back.
                             match self.write_target(mem, target, cur.rip, start, width, result) {
                                 Ok(()) => Flow::Next,
@@ -865,8 +884,8 @@ impl X64Cpu {
                     }
                 }
             }
-            // ALU r/m ← r/m op r
-            0x01 | 0x09 | 0x21 | 0x29 | 0x31 | 0x39 => {
+            // ALU r/m ← r/m op r (M43: /2 ADC, /3 SBB added).
+            0x01 | 0x09 | 0x11 | 0x19 | 0x21 | 0x29 | 0x31 | 0x39 => {
                 let index = (opcode >> 3) & 0x7;
                 let (reg_field, target) = match self.decode_target(mem, cur, rex) {
                     Ok(v) => v,
@@ -877,7 +896,12 @@ impl X64Cpu {
                     Err(fault) => return Flow::Fault(fault),
                 };
                 let rhs = self.regs[reg_field as usize];
-                match self.alu(index, lhs, rhs, width) {
+                let carry_in = if matches!(index, 2 | 3) {
+                    self.rflags & FLAG_CF
+                } else {
+                    0
+                };
+                match self.alu_carry(index, lhs, rhs, width, carry_in) {
                     None => illegal(start, opcode, "unsupported ALU sub-opcode"),
                     Some(result) => {
                         if index != 7 {
@@ -891,8 +915,8 @@ impl X64Cpu {
                     }
                 }
             }
-            // ALU r ← r op r/m
-            0x03 | 0x0B | 0x23 | 0x2B | 0x33 | 0x3B => {
+            // ALU r ← r op r/m (M43: /2 ADC, /3 SBB added).
+            0x03 | 0x0B | 0x13 | 0x1B | 0x23 | 0x2B | 0x33 | 0x3B => {
                 let index = (opcode >> 3) & 0x7;
                 let (reg_field, target) = match self.decode_target(mem, cur, rex) {
                     Ok(v) => v,
@@ -903,7 +927,12 @@ impl X64Cpu {
                     Ok(v) => v,
                     Err(fault) => return Flow::Fault(fault),
                 };
-                match self.alu(index, lhs, rhs, width) {
+                let carry_in = if matches!(index, 2 | 3) {
+                    self.rflags & FLAG_CF
+                } else {
+                    0
+                };
+                match self.alu_carry(index, lhs, rhs, width, carry_in) {
                     None => illegal(start, opcode, "unsupported ALU sub-opcode"),
                     Some(result) => {
                         if index != 7 {
@@ -967,6 +996,31 @@ impl X64Cpu {
                 Ok(rel) => Flow::Jump(cur.rip.wrapping_add(rel as i8 as u64)),
                 Err(flow) => flow,
             },
+            // JRCXZ rel8 (E3), LOOP (E2), LOOPE/Z (E1), LOOPNE/NZ (E0).
+            // In 64-bit mode the counter is the full RCX (no 0x67 prefix
+            // support). None of these instructions modify any flag.
+            0xE0..=0xE3 => {
+                let rel = match fetch_u8(mem, cur) {
+                    Ok(v) => v,
+                    Err(flow) => return flow,
+                };
+                let target = cur.rip.wrapping_add(rel as i8 as u64);
+                let counter = self.regs[reg::RCX];
+                let take = match opcode {
+                    0xE3 => counter == 0,
+                    0xE2 => counter.wrapping_sub(1) != 0,
+                    0xE1 => counter.wrapping_sub(1) != 0 && self.rflags & FLAG_ZF != 0,
+                    _ => counter.wrapping_sub(1) != 0 && self.rflags & FLAG_ZF == 0,
+                };
+                if opcode != 0xE3 {
+                    self.regs[reg::RCX] = counter.wrapping_sub(1);
+                }
+                if take {
+                    Flow::Jump(target)
+                } else {
+                    Flow::Next
+                }
+            }
             // Jcc rel8
             0x70..=0x7F => {
                 let rel = match fetch_u8(mem, cur) {
@@ -1434,12 +1488,11 @@ impl X64Cpu {
         Ok(value)
     }
 
-    /// Evaluate a condition-code against the modelled flags.
-    ///
-    /// `None` when the condition depends on a flag xHoly does not model
-    /// (`PF`) — the caller turns that into an explicit fault.
+    /// Evaluate a condition-code against the modelled flags (M43: PF
+    /// is now modelled, so JP/JNP work). `None` only for invalid codes.
     fn condition(&self, code: u8) -> Option<bool> {
         let cf = self.rflags & FLAG_CF != 0;
+        let pf = self.rflags & FLAG_PF != 0;
         let zf = self.rflags & FLAG_ZF != 0;
         let sf = self.rflags & FLAG_SF != 0;
         let of = self.rflags & FLAG_OF != 0;
@@ -1454,7 +1507,8 @@ impl X64Cpu {
             7 => !cf && !zf,
             8 => sf,
             9 => !sf,
-            10 | 11 => return None, // JP / JNP need PF
+            10 => pf,  // JP / JPE
+            11 => !pf, // JNP / JPO
             12 => sf != of,
             13 => sf == of,
             14 => zf || sf != of,
@@ -1463,51 +1517,110 @@ impl X64Cpu {
         })
     }
 
-    /// Apply an ALU operation and set `CF/ZF/SF/OF`.
+    /// Compute all six arithmetic flags from one operation (M43).
     ///
-    /// Returns `None` for sub-opcodes xHoly does not implement (2 = ADC,
-    /// 3 = SBB). The result is masked to `width`.
-    fn alu(&mut self, index: u8, a: u64, b: u64, width: u8) -> Option<u64> {
+    /// Inputs are already width-masked. `carry_in` is 1 for ADC/SBB (from
+    /// CF) and 0 for ADD/SUB/CMP/INC/DEC. PF is even parity of the low
+    /// result byte; AF is the carry/borrow out of bit 3. Both additions
+    /// and subtractions use `u128` intermediates so 64-bit operations
+    /// cannot lose the carry/borrow. This is the single source of truth
+    /// for arithmetic flag semantics in this interpreter.
+    fn arithmetic_flags(
+        &self,
+        result: u64,
+        a: u64,
+        b: u64,
+        carry_in: u64,
+        width: u8,
+        is_sub: bool,
+    ) -> (bool, bool, bool, bool, bool, bool) {
+        let bits: u32 = if width == 8 { 64 } else { 32 };
         let mask: u64 = if width == 8 {
             u64::MAX
         } else {
             u32::MAX as u64
         };
-        let bits: u32 = if width == 8 { 64 } else { 32 };
+        let sign_bit = 1u64 << (bits - 1);
+        let pf = (result as u8).count_ones().is_multiple_of(2);
+        let af = (a ^ b ^ result) >> 4 & 1 != 0;
+        let zf = result == 0;
+        let sf = result & sign_bit != 0;
+        let (cf, of) = if is_sub {
+            (
+                u128::from(a) < u128::from(b) + u128::from(carry_in),
+                ((a ^ b) & (a ^ result)) & sign_bit != 0,
+            )
+        } else {
+            (
+                u128::from(a) + u128::from(b) + u128::from(carry_in) > u128::from(mask),
+                (!(a ^ b) & (a ^ result)) & sign_bit != 0,
+            )
+        };
+        (cf, pf, af, zf, sf, of)
+    }
+
+    /// Write the six arithmetic flags, preserving the reserved bit and
+    /// all unmodelled bits.
+    fn apply_arithmetic_flags(&mut self, flags: (bool, bool, bool, bool, bool, bool)) {
+        const ALL: u64 = FLAG_CF | FLAG_PF | FLAG_AF | FLAG_ZF | FLAG_SF | FLAG_OF;
+        self.rflags &= !ALL;
+        for (set, bit) in [
+            (flags.0, FLAG_CF),
+            (flags.1, FLAG_PF),
+            (flags.2, FLAG_AF),
+            (flags.3, FLAG_ZF),
+            (flags.4, FLAG_SF),
+            (flags.5, FLAG_OF),
+        ] {
+            if set {
+                self.rflags |= bit;
+            }
+        }
+    }
+
+    /// Apply an ALU operation and set `CF/PF/AF/ZF/SF/OF`.
+    ///
+    /// Indices 2 (ADC) and 3 (SBB) consume `carry_in` from CF. Returns
+    /// `None` for any other unsupported sub-opcode. The result is masked
+    /// to `width`.
+    fn alu(&mut self, index: u8, a: u64, b: u64, width: u8) -> Option<u64> {
+        self.alu_carry(index, a, b, width, 0)
+    }
+
+    /// `alu` with an explicit carry-in (M43: ADC/SBB).
+    fn alu_carry(&mut self, index: u8, a: u64, b: u64, width: u8, carry_in: u64) -> Option<u64> {
+        let mask: u64 = if width == 8 {
+            u64::MAX
+        } else {
+            u32::MAX as u64
+        };
         let a = a & mask;
         let b = b & mask;
-        let sign_bit = 1u64 << (bits - 1);
-        let (result, cf, of) = match index {
-            0 => {
-                let result = a.wrapping_add(b) & mask;
-                let cf = u128::from(a) + u128::from(b) > u128::from(mask);
-                let of = (!(a ^ b) & (a ^ result)) & sign_bit != 0;
-                (result, cf, of)
+        let result = match index {
+            0 | 2 => {
+                // ADD / ADC: a + b + carry_in, u128 avoids 64-bit wrap.
+                let sum = u128::from(a) + u128::from(b) + u128::from(carry_in);
+                (sum as u64) & mask
             }
-            1 => (a | b, false, false),
-            4 => (a & b, false, false),
-            5 | 7 => {
-                let result = a.wrapping_sub(b) & mask;
-                let cf = a < b;
-                let of = ((a ^ b) & (a ^ result)) & sign_bit != 0;
-                (result, cf, of)
+            1 => a | b,
+            4 => a & b,
+            5 | 7 | 3 => {
+                // SUB / CMP / SBB: a - b - carry_in.
+                a.wrapping_sub(b).wrapping_sub(carry_in) & mask
             }
-            6 => (a ^ b, false, false),
+            6 => a ^ b,
             _ => return None,
         };
-        self.rflags &= !(FLAG_CF | FLAG_ZF | FLAG_SF | FLAG_OF);
-        if cf {
-            self.rflags |= FLAG_CF;
-        }
-        if of {
-            self.rflags |= FLAG_OF;
-        }
-        if result == 0 {
-            self.rflags |= FLAG_ZF;
-        }
-        if result & sign_bit != 0 {
-            self.rflags |= FLAG_SF;
-        }
+        let is_sub = index == 5 || index == 7 || index == 3;
+        let (cf, pf, af, zf, sf, of) = self.arithmetic_flags(result, a, b, carry_in, width, is_sub);
+        // Logic ops define PF but leave AF architecturally undefined;
+        // clear AF deterministically to avoid stale borrows.
+        let af = if matches!(index, 1 | 4 | 6) {
+            false
+        } else {
+            af
+        };
+        self.apply_arithmetic_flags((cf, pf, af, zf, sf, of));
         Some(result)
     }
 
@@ -1879,14 +1992,14 @@ mod tests {
             }
             other => panic!("expected illegal instruction, got {other:?}"),
         }
-        // ADC (group 1 /2) is not implemented.
-        let (mut cpu, mut mem) = machine(&[0x83, 0xD0, 0x01]);
+        // SAR (group 2 /7) is not implemented (M42 extension covers /4,/5 only).
+        let (mut cpu, mut mem) = machine(&[0xC1, 0xF8, 0x01]);
         assert!(matches!(
             cpu.step(&mut mem),
             StepOutcome::Fault(CpuFault::IllegalInstruction { .. })
         ));
-        // JP depends on PF, which is not modelled.
-        let (mut cpu, mut mem) = machine(&[0x0F, 0x8A, 0x00, 0x00, 0x00, 0x00]);
+        // The 0x66 operand-size prefix is not decoded.
+        let (mut cpu, mut mem) = machine(&[0x66, 0x83, 0xC0, 0x01]);
         assert!(matches!(
             cpu.step(&mut mem),
             StepOutcome::Fault(CpuFault::IllegalInstruction { .. })
@@ -1954,6 +2067,138 @@ mod tests {
         assert_eq!(mem.read_u64(cpu.regs[reg::RSP]), Some(mem.base + 6));
         // The stale slot contents were never used as a jump target.
         assert_ne!(cpu.rip, 0xAAAA_AAAA_AAAA_AAAA);
+    }
+
+    #[test]
+    fn adc_uses_carry_in_and_sets_all_six_flags() {
+        // Set CF via cmp: mov eax,1; cmp eax,2 → CF=1; then adc eax,0.
+        let (mut cpu, mut mem) = machine(&[
+            0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax,1
+            0x83, 0xF8, 0x02, // cmp eax,2 → CF=1, ZF=0
+            0x83, 0xD0, 0x00, // adc eax,0 → 2
+        ]);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 2);
+        assert_eq!(cpu.rflags & FLAG_CF, 0, "no carry out");
+        assert_eq!(cpu.rflags & FLAG_ZF, 0);
+        assert_eq!(cpu.rflags & FLAG_SF, 0);
+        assert_eq!(cpu.rflags & FLAG_OF, 0);
+        // AF: 1 + 0 + 1 = 2, no carry out of bit 3.
+        assert_eq!(cpu.rflags & FLAG_AF, 0);
+        // PF: low byte 2 has one 1-bit → odd parity → PF=0.
+        assert_eq!(cpu.rflags & FLAG_PF, 0);
+    }
+
+    #[test]
+    fn adc_auxiliary_carry_and_parity() {
+        // mov eax,0x0F ; cmp eax,0x10 (CF=1) ; adc eax,0 → 0x10
+        // nibbles: 0xF + 0 + 1 = 0x10 → AF=1, low byte 0x10 has one bit → PF=0.
+        let (mut cpu, mut mem) = machine(&[
+            0xB8, 0x0F, 0x00, 0x00, 0x00, // mov eax,0x0F
+            0x83, 0xF8, 0x10, // cmp → CF=1
+            0x83, 0xD0, 0x00, // adc eax,0 → 0x10
+        ]);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 0x10);
+        assert_ne!(cpu.rflags & FLAG_AF, 0, "auxiliary carry from bit 3");
+        // Parity even: result low byte 0x10 → one bit → PF clear.
+        assert_eq!(cpu.rflags & FLAG_PF, 0);
+        // Another case: result 0x11 (two bits) → PF set.
+        let (mut cpu, mut mem) = machine(&[
+            0xB8, 0x10, 0x00, 0x00, 0x00, // mov eax,0x10
+            0x83, 0xF8, 0x11, // cmp → CF=1
+            0x83, 0xD0, 0x00, // adc eax,0 → 0x11
+        ]);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 0x11);
+        assert_ne!(cpu.rflags & FLAG_PF, 0, "even parity of 0x11");
+    }
+
+    #[test]
+    fn sbb_uses_borrow_and_sets_flags() {
+        // mov eax,5 ; cmp eax,2 (CF=0) ; sbb eax,1 → 4
+        let (mut cpu, mut mem) = machine(&[
+            0xB8, 0x05, 0x00, 0x00, 0x00, 0x83, 0xF8, 0x02, // CF=0
+            0x83, 0xD8, 0x01, // sbb eax,1 → 4
+        ]);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 4);
+        assert_eq!(cpu.rflags & FLAG_CF, 0);
+        // With borrow: cmp eax,1 when eax=0 → CF=1; sbb eax,0 → -1.
+        let (mut cpu, mut mem) = machine(&[
+            0xB8, 0x00, 0x00, 0x00, 0x00, // eax = 0
+            0x83, 0xF8, 0x01, // cmp 0,1 → CF=1
+            0x83, 0xD8, 0x00, // sbb eax,0 → 0xFFFFFFFF
+        ]);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 0xFFFF_FFFF);
+        assert_ne!(cpu.rflags & FLAG_CF, 0, "unsigned borrow");
+        assert_ne!(cpu.rflags & FLAG_SF, 0);
+        assert_ne!(cpu.rflags & FLAG_PF, 0, "0xFF has eight 1-bits → even");
+    }
+
+    #[test]
+    fn adc_sbb_64bit_and_memory_operands() {
+        // REX.W adc rax, imm8 with carry set via cmp.
+        let (mut cpu, mut mem) = machine(&[
+            0x48, 0xB8, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, // rax = -1
+            0x48, 0x83, 0xF8, 0x00, // cmp rax,0 → CF=0
+            0x48, 0x83, 0xD0, 0x01, // adc rax,1 → 0
+        ]);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 0);
+        assert_ne!(cpu.rflags & FLAG_ZF, 0);
+        assert_ne!(cpu.rflags & FLAG_PF, 0, "result 0 has even parity");
+
+        // Memory operand: adc dword [rax],0 with rax pointing into buffer.
+        let (mut cpu, mut mem) = machine(&[0x83, 0x10, 0x00]); // adc dword [rax],0
+        cpu.regs[reg::RAX] = mem.base + 0x100;
+        assert!(mem.write_u64(mem.base + 0x100, 5));
+        cpu.rflags |= FLAG_CF;
+        run(&mut cpu, &mut mem, 4);
+        assert_eq!(mem.read_u64(mem.base + 0x100), Some(6));
+    }
+
+    #[test]
+    fn jrcxz_and_loop_forms_preserve_flags_and_counter_semantics() {
+        // JRCXZ taken: rcx=0 → jump to HLT. mov rcx = 7 bytes, E3 04 =
+        // bytes 7..8, next RIP = 9, target = 9+4 = 13 (HLT).
+        let (mut cpu, mut mem) = machine(&[
+            0x48, 0xC7, 0xC1, 0, 0, 0, 0, // mov rcx,0
+            0xE3, 0x04, // jrcxz +4 → HLT
+            0x90, 0x90, 0x90, 0x90, // 4 NOPs at 9..12
+            0xF4, // HLT at 13
+        ]);
+        run(&mut cpu, &mut mem, 16);
+        assert!(cpu.halted, "JRCXZ taken to HLT");
+        assert_eq!(cpu.regs[reg::RCX], 0, "RCX unchanged");
+        assert_eq!(cpu.rflags, FLAG_RESERVED, "no flags changed");
+
+        // JRCXZ not taken: rcx=1 → falls through.
+        let (mut cpu, mut mem) = machine(&[0x48, 0xC7, 0xC1, 1, 0, 0, 0, 0xE3, 0x01, 0x90, 0xC3]);
+        run(&mut cpu, &mut mem, 16);
+        assert_eq!(cpu.regs[reg::RCX], 1);
+
+        // LOOP with 3 iterations: rcx=3, dec,jnz loop — now using LOOP.
+        let (mut cpu, mut mem) = machine(&[
+            0x48, 0xC7, 0xC1, 3, 0, 0, 0,    // rcx=3
+            0x90, // loop body (nop)
+            0xE2, 0xFD, // loop -3 → back to nop
+            0xC3,
+        ]);
+        run(&mut cpu, &mut mem, 32);
+        assert_eq!(cpu.regs[reg::RCX], 0);
+        assert_eq!(cpu.rflags, FLAG_RESERVED, "LOOP preserves flags");
+
+        // LOOPE with ZF=0 must not loop; LOOPNE with ZF=0 must loop.
+        let (mut cpu, mut mem) = machine(&[
+            0x48, 0xC7, 0xC1, 2, 0, 0, 0, // rcx=2, ZF=0
+            0xE1, 0x00, // loope +0 → not taken, rcx decremented
+            0xE0, 0x00, // loopne +0 → taken logically but target = next
+            0xC3,
+        ]);
+        run(&mut cpu, &mut mem, 16);
+        assert_eq!(cpu.regs[reg::RCX], 0, "both instructions decrement RCX");
     }
 
     #[test]
