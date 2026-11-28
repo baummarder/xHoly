@@ -333,15 +333,32 @@ impl GuestMemory for GuestSpace<'_> {
     }
 }
 
+/// What a registered HLE transition slot means (M40).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotBinding {
+    /// Ordinary PE import slot: index into `GuestSession::imports`.
+    Import(usize),
+    /// Guest-COM vtable slot: the pipeline injects the registered method
+    /// index from this table, never from guest-controlled memory.
+    ComVtable {
+        /// Guest interface address expected in RCX (`this`).
+        this_addr: u64,
+        /// xHoly-owned interface tag from the COM context.
+        iid: crate::core::hle::com::Iid,
+        /// Registered virtual method index.
+        method_index: u64,
+    },
+}
+
 /// One loaded guest ready to execute.
 pub struct GuestSession {
     image: ImageMeta,
     memory: Memory,
     cpu: X64Cpu,
     runtime: HleRuntime,
-    /// IAT slot guest VA → index into `imports` (the CPU's HLE
-    /// transition points; the CPU never sees module or symbol).
-    slots: BTreeMap<u64, usize>,
+    /// Guest VA → HLE transition binding (IAT import or M40 guest-COM
+    /// vtable slot). The CPU only sees guest addresses, never module names.
+    slots: BTreeMap<u64, SlotBinding>,
     imports: Vec<ResolvedImport>,
     calling_convention: CallingConvention,
     diagnostics: Diagnostics,
@@ -441,7 +458,7 @@ impl GuestSession {
         let mut slots = BTreeMap::new();
         for (index, import) in imports.iter().enumerate() {
             if let Some(slot) = import.slot_va {
-                slots.insert(slot, index);
+                slots.insert(slot, SlotBinding::Import(index));
             }
         }
 
@@ -532,6 +549,55 @@ impl GuestSession {
     /// Ordered diagnostics (load, imports, dispatches, faults, stop).
     pub fn diagnostics(&self) -> &Diagnostics {
         &self.diagnostics
+    }
+
+    /// Register guest-COM vtable slot addresses as HLE transition points
+    /// (M40). This is an explicit host-side setup action — xHoly never
+    /// infers a vtable from guest memory contents.
+    ///
+    /// `vtable_base + 8 * index` must not collide with a PE import slot.
+    /// The CPU's slot set is refreshed atomically with the binding table,
+    /// so the two can never drift apart.
+    pub fn register_com_vtable_slots(
+        &mut self,
+        vtable_base: u64,
+        this_addr: u64,
+        iid: crate::core::hle::com::Iid,
+        indices: &[u64],
+    ) -> Result<usize, String> {
+        if indices.is_empty() || indices.len() as u64 > crate::core::hle::com::MAX_VTABLE_SLOTS {
+            return Err("invalid vtable slot count".into());
+        }
+        // Validate the vtable binding through the host-side COM context.
+        for &index in indices {
+            let slot = vtable_base
+                .checked_add(index.checked_mul(8).ok_or("slot address overflow")?)
+                .ok_or("slot address overflow")?;
+            if self.slots.contains_key(&slot) {
+                return Err(format!(
+                    "vtable slot {slot:#x} collides with a registered slot"
+                ));
+            }
+            // The host must have installed this slot already.
+            self.runtime
+                .context_ref()
+                .com
+                .resolve_vtable_slot(slot)
+                .map_err(|e| format!("vtable slot {slot:#x} is not registered: {e}"))?;
+        }
+        for &index in indices {
+            let slot = vtable_base + index * 8;
+            self.slots.insert(
+                slot,
+                SlotBinding::ComVtable {
+                    this_addr,
+                    iid,
+                    method_index: index,
+                },
+            );
+        }
+        self.cpu.set_hle_slots(self.slots.keys().copied());
+        Ok(indices.len())
     }
 
     /// Configured calling convention for HLE transitions.
@@ -659,8 +725,14 @@ impl GuestSession {
     /// Handle one HLE transition. Returns `Some(stop)` when the call
     /// ends execution, `None` when the guest may continue.
     fn dispatch(&mut self, slot_addr: u64) -> Option<StopReason> {
-        let import = match self.slots.get(&slot_addr).copied() {
-            Some(index) => self.imports[index].clone(),
+        let (module, symbol) = match self.slots.get(&slot_addr).copied() {
+            Some(SlotBinding::Import(index)) => (
+                self.imports[index].module.clone(),
+                self.imports[index].symbol.clone(),
+            ),
+            Some(SlotBinding::ComVtable { .. }) => {
+                ("xh_vm.com.dll".to_string(), "ComInvoke".to_string())
+            }
             // The CPU only reports registered slots; this guard fires
             // if the two tables ever drift apart.
             None => {
@@ -676,10 +748,7 @@ impl GuestSession {
         // (`CallingConvention::MicrosoftX64` reads RCX, RDX, R8, R9 and
         // stack arguments 4.. after the 32-byte shadow space). Symbols
         // with no registered implementation receive no arguments.
-        let arg_values = match self
-            .runtime
-            .implementation_arity(&import.module, &import.symbol)
-        {
+        let arg_values = match self.runtime.implementation_arity(&module, &symbol) {
             Some(arity) => {
                 let arity = usize::from(arity);
                 let extracted = {
@@ -695,8 +764,8 @@ impl GuestSession {
                             let stack_vals =
                                 values[crate::core::cpu::x64::ARG_REGISTERS.len()..].to_vec();
                             self.diagnostics.push(DiagnosticEvent::StackArgumentsRead {
-                                module: import.module.clone(),
-                                symbol: import.symbol.clone(),
+                                module: module.clone(),
+                                symbol: symbol.clone(),
                                 rsp: self.cpu.regs[reg::RSP],
                                 count: stack_vals.len(),
                                 values: stack_vals,
@@ -715,14 +784,32 @@ impl GuestSession {
             }
             None => Vec::new(),
         };
-        let hle_args: Vec<HleValue> = arg_values.iter().copied().map(HleValue::Unsigned).collect();
-        let result = self
-            .runtime
-            .dispatch(&import.module, &import.symbol, &hle_args);
+        let mut hle_args: Vec<HleValue> =
+            arg_values.iter().copied().map(HleValue::Unsigned).collect();
+        // M40: a vtable slot injects its registered method index and the
+        // validated guest interface address instead of trusting guest
+        // memory. RCX (`this`) is the guest interface address; RDX is the
+        // first user argument under the existing Microsoft x64 convention.
+        if let Some(SlotBinding::ComVtable {
+            this_addr,
+            method_index,
+            ..
+        }) = self.slots.get(&slot_addr).copied()
+        {
+            hle_args = vec![
+                HleValue::Unsigned(this_addr),
+                HleValue::Unsigned(method_index),
+                arg_values
+                    .get(1)
+                    .copied()
+                    .map_or(HleValue::Null, HleValue::Unsigned),
+            ];
+        }
+        let result = self.runtime.dispatch(&module, &symbol, &hle_args);
         let value = result.value.map(hle_value_as_u64);
         self.diagnostics.push(DiagnosticEvent::HleDispatch {
-            module: import.module.clone(),
-            symbol: import.symbol.clone(),
+            module: module.clone(),
+            symbol: symbol.clone(),
             args: arg_values,
             status: result.status,
             value,
@@ -758,17 +845,11 @@ impl GuestSession {
                 }
                 None
             }
-            DispatchStatus::Unsupported => Some(StopReason::UnsupportedImport {
-                module: import.module,
-                symbol: import.symbol,
-            }),
-            DispatchStatus::Unknown => Some(StopReason::UnknownImport {
-                module: import.module,
-                symbol: import.symbol,
-            }),
+            DispatchStatus::Unsupported => Some(StopReason::UnsupportedImport { module, symbol }),
+            DispatchStatus::Unknown => Some(StopReason::UnknownImport { module, symbol }),
             DispatchStatus::Failed => Some(StopReason::HleFailure {
-                module: import.module,
-                symbol: import.symbol,
+                module,
+                symbol,
                 detail: result.detail,
             }),
         }

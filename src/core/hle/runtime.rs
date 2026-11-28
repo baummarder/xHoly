@@ -331,6 +331,20 @@ impl HleRuntime {
         runtime
     }
 
+    /// Install a guest-COM vtable in this runtime's guest heap.
+    ///
+    /// Keeps the two host-side tables (COM bindings and guest heap) in one
+    /// atomic operation without exposing overlapping mutable borrows.
+    pub fn install_com_vtable(
+        &mut self,
+        this_addr: u64,
+        slot_count: u64,
+    ) -> Result<u64, super::com::ComError> {
+        let context = &mut self.context;
+        let heap = &mut context.xmem;
+        context.com.install_vtable(heap, this_addr, slot_count)
+    }
+
     /// The single metadata registry.
     pub fn registry(&self) -> &HleRegistry {
         &self.registry

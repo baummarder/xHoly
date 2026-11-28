@@ -23,6 +23,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use super::xmem::{GuestHeap, XMEM_HEAP_BASE};
+use crate::core::memory::GuestMemory;
 
 /// Maximum number of live guest-COM objects.
 pub const MAX_COM_OBJECTS: usize = 64;
@@ -30,6 +31,13 @@ pub const MAX_COM_OBJECTS: usize = 64;
 pub const MAX_INTERFACES: usize = 8;
 /// Maximum number of registered host method callbacks.
 pub const MAX_METHODS: usize = 64;
+/// Maximum number of virtual slots in one guest vtable.
+pub const MAX_VTABLE_SLOTS: u64 = 64;
+/// Non-executable sentinel written into guest vtable slots.
+///
+/// Slot contents are identity tokens only — never host function addresses.
+/// Dispatch is keyed by the slot's guest address, not by its contents.
+pub const VTABLE_SLOT_SENTINEL: u64 = 0x585F_5644_0000_0000; // "XV..."
 /// Reserved invalid object id (never allocated).
 pub const INVALID_OBJECT_ID: u64 = 0;
 
@@ -114,6 +122,12 @@ pub enum ComError {
     InvalidGuestAddress(u64),
     /// Reference count would overflow.
     RefCountOverflow(ComObjectId),
+    /// Release at a zero reference count (explicit underflow guard).
+    RefCountUnderflow(ComObjectId),
+    /// The object id was never allocated (or is the reserved invalid id).
+    UnknownObject(ComObjectId),
+    /// No more opaque object ids can be allocated without reuse.
+    IdExhausted,
     /// The backing guest heap could not allocate an interface cell.
     CellAllocationFailed,
 }
@@ -134,6 +148,11 @@ impl fmt::Display for ComError {
             Self::RefCountOverflow(id) => {
                 write!(f, "reference count overflow for object {}", id.value())
             }
+            Self::RefCountUnderflow(id) => {
+                write!(f, "reference count underflow for object {}", id.value())
+            }
+            Self::UnknownObject(id) => write!(f, "unknown object id {}", id.value()),
+            Self::IdExhausted => f.write_str("guest COM object ids exhausted"),
             Self::CellAllocationFailed => f.write_str("guest interface cell allocation failed"),
         }
     }
@@ -163,6 +182,8 @@ pub struct ComContext {
     objects: BTreeMap<ComObjectId, ComObject>,
     /// Guest cell address → (object, interface).
     by_addr: BTreeMap<u64, (ComObjectId, Iid)>,
+    /// Guest vtable slot address → (object, interface, method index).
+    vtable_slots: BTreeMap<u64, (ComObjectId, Iid, u64)>,
     /// (Iid, method index) → host callback.
     methods: BTreeMap<(Iid, u64), ComMethod>,
     /// IID → evidence string (documented, xHoly-owned).
@@ -182,6 +203,7 @@ impl ComContext {
         Self {
             objects: BTreeMap::new(),
             by_addr: BTreeMap::new(),
+            vtable_slots: BTreeMap::new(),
             methods: BTreeMap::new(),
             iids: BTreeMap::new(),
             next_id: 1,
@@ -358,7 +380,14 @@ impl ComContext {
         if object.state != ObjectState::Active {
             return Err(ComError::DoubleRelease(id));
         }
-        let remaining = object.refs.saturating_sub(1);
+        // M40.1: an explicit checked subtraction replaces the former
+        // saturating_sub. A zero-count active object can only result from
+        // corrupted state; releasing it must be a deterministic error
+        // rather than a silently swallowed extra free.
+        let remaining = match object.refs.checked_sub(1) {
+            Some(value) => value,
+            None => return Err(ComError::RefCountUnderflow(id)),
+        };
         object.refs = remaining;
         if remaining == 0 {
             let addresses: Vec<u64> = object.interfaces.values().map(|a| a.value()).collect();
@@ -368,6 +397,7 @@ impl ComContext {
                 self.by_addr.remove(&addr);
                 let _ = heap.free(addr);
             }
+            self.clear_vtable_slots(id);
         }
         Ok(remaining)
     }
@@ -415,6 +445,92 @@ impl ComContext {
             .get(&(iid, index))
             .ok_or(ComError::UnknownMethod(iid, index))?;
         method(args)
+    }
+
+    /// Install a guest-visible vtable for one interface of a live object.
+    ///
+    /// The table is allocated from the **same** `GuestHeap`; every slot is
+    /// initialized with a non-executable sentinel token. The authoritative
+    /// slot → method mapping remains host-side in `vtable_slots`. No host
+    /// function address is ever written into guest memory.
+    pub fn install_vtable(
+        &mut self,
+        heap: &mut GuestHeap,
+        addr: u64,
+        slot_count: u64,
+    ) -> Result<u64, ComError> {
+        let (id, iid) = self.resolve_address(addr)?;
+        if slot_count == 0 || slot_count > MAX_VTABLE_SLOTS {
+            return Err(ComError::UnknownMethod(iid, slot_count));
+        }
+        let bytes = slot_count
+            .checked_mul(8)
+            .ok_or(ComError::CellAllocationFailed)?;
+        let base = heap
+            .alloc(bytes, 8, 0)
+            .map_err(|_| ComError::CellAllocationFailed)?;
+        for index in 0..slot_count {
+            let slot_addr = base
+                .checked_add(index.checked_mul(8).ok_or(ComError::CellAllocationFailed)?)
+                .ok_or(ComError::CellAllocationFailed)?;
+            if !heap.write_u64(slot_addr, VTABLE_SLOT_SENTINEL) {
+                return Err(ComError::InvalidGuestAddress(slot_addr));
+            }
+            self.vtable_slots.insert(slot_addr, (id, iid, index));
+        }
+        // The interface cell holds the guest vtable address — a guest VA.
+        if !heap.write_u64(addr, base) {
+            return Err(ComError::InvalidGuestAddress(addr));
+        }
+        Ok(base)
+    }
+
+    /// Resolve a guest vtable slot address to its binding.
+    pub fn resolve_vtable_slot(&self, addr: u64) -> Result<(ComObjectId, Iid, u64), ComError> {
+        let binding = self
+            .vtable_slots
+            .get(&addr)
+            .copied()
+            .ok_or(ComError::InvalidGuestAddress(addr))?;
+        if self
+            .objects
+            .get(&binding.0)
+            .is_some_and(|object| object.state == ObjectState::Active)
+        {
+            Ok(binding)
+        } else {
+            Err(ComError::Released(binding.0))
+        }
+    }
+
+    /// All registered vtable slot guest addresses (for CPU slot registration).
+    pub fn vtable_slot_addresses(&self) -> impl Iterator<Item = u64> + '_ {
+        self.vtable_slots.keys().copied()
+    }
+
+    /// Invoke through a registered vtable slot, validating that the guest
+    /// `this` address still resolves to the same object/interface.
+    pub fn invoke_vtable(
+        &self,
+        slot_addr: u64,
+        this_addr: u64,
+        args: &[u64],
+    ) -> Result<u64, ComError> {
+        let (object, iid, index) = self.resolve_vtable_slot(slot_addr)?;
+        let (this_object, this_iid) = self.resolve_address(this_addr)?;
+        if this_object != object || this_iid != iid {
+            return Err(ComError::InvalidInterface(this_addr));
+        }
+        let method = self
+            .methods
+            .get(&(iid, index))
+            .ok_or(ComError::UnknownMethod(iid, index))?;
+        method(args)
+    }
+
+    /// Remove all vtable slots belonging to a released object.
+    fn clear_vtable_slots(&mut self, id: ComObjectId) {
+        self.vtable_slots.retain(|_, binding| binding.0 != id);
     }
 }
 
@@ -495,6 +611,20 @@ mod tests {
         assert_eq!(ctx.release(&mut heap, id), Err(ComError::DoubleRelease(id)));
         assert_eq!(ctx.add_ref(id), Err(ComError::Released(id)));
         assert_eq!(ctx.object_count(), 0);
+    }
+
+    #[test]
+    fn release_at_zero_count_is_an_explicit_error() {
+        // Construct a live object, then drive it to the zero state through
+        // the public API. A further release must error rather than silently
+        // keep a logically dead object alive.
+        let mut ctx = context();
+        let mut heap = GuestHeap::with_defaults();
+        let (id, _) = ctx.create_object(&mut heap, TEST_IID, 2).unwrap();
+        assert_eq!(ctx.release(&mut heap, id).unwrap(), 1);
+        assert_eq!(ctx.release(&mut heap, id).unwrap(), 0);
+        assert_eq!(ctx.state(id).unwrap(), ObjectState::Released);
+        assert_eq!(ctx.release(&mut heap, id), Err(ComError::DoubleRelease(id)));
     }
 
     #[test]
