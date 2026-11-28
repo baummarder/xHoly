@@ -324,14 +324,19 @@ pub enum StepOutcome {
     /// return address has been pushed and `rip` already points at it.
     /// The caller decides what the call returns.
     HleCall {
-        /// Guest address of the IAT slot that was called through.
+        /// Guest address of the registered slot/target that was called.
         slot_addr: u64,
+        /// How the call was encoded (diagnostic only; not serialized).
+        via_register: bool,
     },
     /// The instruction could not be executed.
     Fault(CpuFault),
 }
 
 /// Internal control flow of one instruction.
+///
+/// M41 carries the decode form for HLE calls so the pipeline can record it
+/// as diagnostic metadata. Both forms still feed the single dispatcher.
 enum Flow {
     /// Continue with the next instruction.
     Next,
@@ -339,8 +344,9 @@ enum Flow {
     Jump(u64),
     /// `HLT` executed.
     Halted,
-    /// HLE transition through this slot address.
-    HleCall(u64),
+    /// HLE transition through this slot address; flag set for the
+    /// register-indirect form (M41).
+    HleCall(u64, bool),
     /// Fault; `rip` is left untouched.
     Fault(CpuFault),
 }
@@ -513,8 +519,12 @@ pub struct X64Cpu {
     pub halted: bool,
     /// Instructions retired.
     pub instructions: u64,
-    /// Guest addresses whose indirect call is an HLE transition point.
+    /// Guest addresses whose memory-indirect call is an HLE transition point.
     hle_slots: BTreeSet<u64>,
+    /// M41: registered guest vtable slot addresses whose *register-indirect*
+    /// call (`call rax`) is an HLE transition. Empty by default, so ordinary
+    /// register calls behave exactly as before. Never contains host pointers.
+    hle_targets: BTreeSet<u64>,
     /// Optional stack bounds `[bottom, top)` enforced on push/pop/call/ret.
     stack_bounds: Option<StackBounds>,
     /// Mnemonic of the most recently decoded instruction (M35 trace data).
@@ -538,6 +548,7 @@ impl X64Cpu {
             halted: false,
             instructions: 0,
             hle_slots: BTreeSet::new(),
+            hle_targets: BTreeSet::new(),
             stack_bounds: None,
             last_mnemonic: "?",
         }
@@ -584,6 +595,17 @@ impl X64Cpu {
     /// Registered HLE transition slots.
     pub fn hle_slots(&self) -> impl Iterator<Item = u64> + '_ {
         self.hle_slots.iter().copied()
+    }
+
+    /// Register guest target addresses for register-indirect HLE calls
+    /// (M41). Derived exclusively from the authoritative COM slot table.
+    pub fn set_register_call_targets<I: IntoIterator<Item = u64>>(&mut self, targets: I) {
+        self.hle_targets = targets.into_iter().collect();
+    }
+
+    /// Registered register-indirect HLE targets.
+    pub fn register_call_targets(&self) -> impl Iterator<Item = u64> + '_ {
+        self.hle_targets.iter().copied()
     }
 
     /// Complete an HLE transition: pop the return address that the
@@ -641,10 +663,13 @@ impl X64Cpu {
                 self.instructions += 1;
                 StepOutcome::Halted
             }
-            Flow::HleCall(slot_addr) => {
+            Flow::HleCall(slot_addr, via_register) => {
                 self.rip = cur.rip;
                 self.instructions += 1;
-                StepOutcome::HleCall { slot_addr }
+                StepOutcome::HleCall {
+                    slot_addr,
+                    via_register,
+                }
             }
         }
     }
@@ -1029,7 +1054,12 @@ impl X64Cpu {
                 match target {
                     Target::Reg(index) => {
                         let call_target = self.regs[index];
+                        // M41: only explicitly registered guest vtable slot
+                        // addresses become HLE transitions. Unknown register
+                        // targets keep the original jump behaviour.
+                        let hle = self.hle_targets.contains(&call_target);
                         match self.push(mem, cur.rip, start) {
+                            Ok(()) if hle => Flow::HleCall(call_target, true),
                             Ok(()) => Flow::Jump(call_target),
                             Err(fault) => Flow::Fault(fault),
                         }
@@ -1044,7 +1074,7 @@ impl X64Cpu {
                             // let the pipeline dispatch the import. The
                             // stale slot contents are never read.
                             return match self.push(mem, cur.rip, start) {
-                                Ok(()) => Flow::HleCall(addr),
+                                Ok(()) => Flow::HleCall(addr, false),
                                 Err(fault) => Flow::Fault(fault),
                             };
                         }
@@ -1712,7 +1742,13 @@ mod tests {
         cpu.regs[reg::RSP] = mem.stack_top();
         cpu.set_hle_slots([slot]);
 
-        assert_eq!(cpu.step(&mut mem), StepOutcome::HleCall { slot_addr: slot });
+        assert_eq!(
+            cpu.step(&mut mem),
+            StepOutcome::HleCall {
+                slot_addr: slot,
+                via_register: false
+            }
+        );
         let return_address = cpu.rip;
         assert_eq!(cpu.regs[reg::RSP], mem.stack_top() - 8);
         // The callee returns: the pushed address is popped again, so a
@@ -1814,7 +1850,13 @@ mod tests {
         cpu.set_hle_slots([slot]);
 
         let outcome = cpu.step(&mut mem);
-        assert_eq!(outcome, StepOutcome::HleCall { slot_addr: slot });
+        assert_eq!(
+            outcome,
+            StepOutcome::HleCall {
+                slot_addr: slot,
+                via_register: false
+            }
+        );
         // Return address pushed, rip parked after the call.
         assert_eq!(cpu.rip, mem.base + 6);
         assert_eq!(cpu.regs[reg::RSP], mem.stack_top() - 8);

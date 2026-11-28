@@ -347,6 +347,8 @@ pub enum SlotBinding {
         iid: crate::core::hle::com::Iid,
         /// Registered virtual method index.
         method_index: u64,
+        /// Number of guest user arguments (M41: 1..=14).
+        user_arg_count: u8,
     },
 }
 
@@ -374,10 +376,13 @@ pub enum StepKind {
     Executed,
     /// `HLT` retired and halted the guest.
     Halted,
-    /// Indirect call through an HLE IAT slot.
+    /// Indirect call through an HLE IAT/vtable slot.
     HleCall {
         /// Guest VA of the intercepted slot.
         slot_addr: u64,
+        /// Whether the call was register-indirect (M41, optional in traces).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        via_register: bool,
     },
     /// The instruction faulted and did not retire.
     Fault {
@@ -564,9 +569,17 @@ impl GuestSession {
         this_addr: u64,
         iid: crate::core::hle::com::Iid,
         indices: &[u64],
+        user_arg_count: u8,
     ) -> Result<usize, String> {
         if indices.is_empty() || indices.len() as u64 > crate::core::hle::com::MAX_VTABLE_SLOTS {
             return Err("invalid vtable slot count".into());
+        }
+        // M41: 1..=MAX_HLE_ARGS-2 user args (two HLE header slots are used
+        // for the host-injected `this` address and method index).
+        if user_arg_count == 0
+            || usize::from(user_arg_count) > crate::core::hle::runtime::MAX_HLE_ARGS - 2
+        {
+            return Err("invalid user argument count".into());
         }
         // Validate the vtable binding through the host-side COM context.
         for &index in indices {
@@ -593,10 +606,23 @@ impl GuestSession {
                     this_addr,
                     iid,
                     method_index: index,
+                    user_arg_count,
                 },
             );
         }
+        // M41: register the same COM slot addresses as opt-in register-call
+        // targets. Only ComVtable bindings are included — import slots must
+        // never be treated as register-call targets.
+        let register_targets: Vec<u64> = self
+            .slots
+            .iter()
+            .filter_map(|(addr, binding)| match binding {
+                SlotBinding::ComVtable { .. } => Some(*addr),
+                SlotBinding::Import(_) => None,
+            })
+            .collect();
         self.cpu.set_hle_slots(self.slots.keys().copied());
+        self.cpu.set_register_call_targets(register_targets);
         Ok(indices.len())
     }
 
@@ -694,12 +720,18 @@ impl GuestSession {
                     });
                     break StopReason::Fault(fault);
                 }
-                StepOutcome::HleCall { slot_addr } => {
+                StepOutcome::HleCall {
+                    slot_addr,
+                    via_register,
+                } => {
                     steps += 1;
                     self.step_records.push(StepRecord {
                         step: steps,
                         rip: rip_before,
-                        kind: StepKind::HleCall { slot_addr },
+                        kind: StepKind::HleCall {
+                            slot_addr,
+                            via_register,
+                        },
                         mnemonic: Some(mnemonic),
                     });
                     if let Some(stop) = self.dispatch(slot_addr) {
@@ -748,9 +780,25 @@ impl GuestSession {
         // (`CallingConvention::MicrosoftX64` reads RCX, RDX, R8, R9 and
         // stack arguments 4.. after the 32-byte shadow space). Symbols
         // with no registered implementation receive no arguments.
-        let arg_values = match self.runtime.implementation_arity(&module, &symbol) {
-            Some(arity) => {
-                let arity = usize::from(arity);
+        // M41: a COM vtable slot carries its own declared user-argument
+        // count; all other calls keep the registered implementation arity.
+        let com_binding = match self.slots.get(&slot_addr).copied() {
+            Some(binding @ SlotBinding::ComVtable { .. }) => Some(binding),
+            _ => None,
+        };
+        let read_arity = match com_binding {
+            Some(SlotBinding::ComVtable { user_arg_count, .. }) => {
+                usize::from(user_arg_count) + 1 // RCX (`this`) + user args
+            }
+            _ => self
+                .runtime
+                .implementation_arity(&module, &symbol)
+                .map(usize::from)
+                .unwrap_or(0),
+        };
+        let arg_values = if read_arity > 0 {
+            {
+                let arity = read_arity;
                 let extracted = {
                     let space = GuestSpace {
                         flat: &mut self.memory,
@@ -782,7 +830,8 @@ impl GuestSession {
                     }
                 }
             }
-            None => Vec::new(),
+        } else {
+            Vec::new()
         };
         let mut hle_args: Vec<HleValue> =
             arg_values.iter().copied().map(HleValue::Unsigned).collect();
@@ -794,16 +843,15 @@ impl GuestSession {
             this_addr,
             method_index,
             ..
-        }) = self.slots.get(&slot_addr).copied()
+        }) = com_binding
         {
+            // M41: forward ALL guest user arguments in their original
+            // order; only `this` and the method index are host-injected.
             hle_args = vec![
                 HleValue::Unsigned(this_addr),
                 HleValue::Unsigned(method_index),
-                arg_values
-                    .get(1)
-                    .copied()
-                    .map_or(HleValue::Null, HleValue::Unsigned),
             ];
+            hle_args.extend(arg_values.iter().skip(1).copied().map(HleValue::Unsigned));
         }
         let result = self.runtime.dispatch(&module, &symbol, &hle_args);
         let value = result.value.map(hle_value_as_u64);

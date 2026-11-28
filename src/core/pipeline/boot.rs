@@ -207,7 +207,16 @@ impl BootEvent {
                 let what = match kind {
                     StepKind::Executed => "executed".into(),
                     StepKind::Halted => "halted".into(),
-                    StepKind::HleCall { slot_addr } => format!("hle call via {slot_addr:#x}"),
+                    StepKind::HleCall {
+                        slot_addr,
+                        via_register,
+                    } => {
+                        if *via_register {
+                            format!("register hle call via {slot_addr:#x}")
+                        } else {
+                            format!("hle call via {slot_addr:#x}")
+                        }
+                    }
                     StepKind::Fault { description } => format!("fault: {description}"),
                 };
                 match mnemonic {

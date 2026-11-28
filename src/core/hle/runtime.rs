@@ -895,17 +895,35 @@ fn com_release(ctx: &mut HleContext, args: &[HleValue]) -> Result<HleValue, HleF
     Ok(HleValue::Unsigned(refs as u64))
 }
 
-/// `ComInvoke(guest_addr, method_index, arg)` → host method result.
+/// `ComInvoke(guest_addr, method_index, args..)` → host method result.
+///
+/// M41: accepts 1..=14 user arguments. The first two slots are the
+/// host-injected guest interface address and registered method index; all
+/// remaining values are forwarded to the host method in guest order.
 fn com_invoke(ctx: &mut HleContext, args: &[HleValue]) -> Result<HleValue, HleFault> {
-    let (addr, index, value) = match args {
-        [HleValue::Unsigned(addr), HleValue::Unsigned(index), HleValue::Unsigned(value)] => {
-            (*addr, *index, *value)
-        }
-        _ => return Err(HleFault::InvalidArgument("ComInvoke(addr, index, value)")),
+    let (addr, index, user) = match args {
+        [HleValue::Unsigned(addr), HleValue::Unsigned(index), rest @ ..] => (*addr, *index, rest),
+        _ => return Err(HleFault::InvalidArgument("ComInvoke(addr, index, args..)")),
     };
+    if user.is_empty() || user.len() > MAX_HLE_ARGS - 2 {
+        return Err(HleFault::InvalidArgument(
+            "ComInvoke expects 1..=14 user arguments",
+        ));
+    }
+    let mut values = Vec::with_capacity(user.len());
+    for value in user {
+        match value {
+            HleValue::Unsigned(v) => values.push(*v),
+            _ => {
+                return Err(HleFault::InvalidArgument(
+                    "COM arguments must be unsigned guest words",
+                ))
+            }
+        }
+    }
     let result = ctx
         .com
-        .invoke(addr, index, &[value])
+        .invoke(addr, index, &values)
         .map_err(HleFault::Com)?;
     Ok(HleValue::Unsigned(result))
 }

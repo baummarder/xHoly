@@ -188,7 +188,7 @@ fn guest_virtual_call_uses_the_single_dispatcher() {
     bytes[0x400..0x400 + code.len()].copy_from_slice(&code);
     let mut session = GuestSession::load("vtable.exe", &bytes, runtime).expect("load guest");
     let registered = session
-        .register_com_vtable_slots(vtable, this, Iid::new(IID_A), &[2])
+        .register_com_vtable_slots(vtable, this, Iid::new(IID_A), &[2], 1)
         .expect("register vtable slot");
     assert_eq!(registered, 1);
     let report = session.run(1_000);
