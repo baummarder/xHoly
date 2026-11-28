@@ -24,14 +24,15 @@
 //! | Data movement | `MOV r32/r64, imm` (`B8+r`, `REX.W B8+r`), `MOV r/m, r` (`89`), `MOV r, r/m` (`8B`), `MOV r/m, imm32` (`C7 /0`, sign-extended) |
 //! | Integer ALU | `ADD OR AND SUB XOR CMP` via `83 /n imm8`, `81 /n imm32`, `01/09/21/29/31/39` (r/m ← r), `03/0B/23/2B/33/3B` (r ← r/m) |
 //! | Compare | `TEST r/m, r` (`85`) |
+//! | Shifts (M42) | `SHL r/m, imm8` (`C1 /4`), `SHR r/m, imm8` (`C1 /5`), by 1 (`D1 /4,/5`) and by CL (`D3 /4,/5`); 32/64-bit, Intel count masking |
 //! | Branches | `JMP rel8/rel32` (`EB`, `E9`), `Jcc rel8/rel32` (`70..7F`, `0F 80..8F`), `CALL rel32` (`E8`), `CALL r/m64` (`FF /2`) |
 //! | Stack | `PUSH r64` (`50+r`), `POP r64` (`58+r`), `RET` (`C3`) |
 //! | System | `NOP` (`90`), `HLT` (`F4`) |
 //!
 //! Addressing modes: register, `[reg]`, `[reg+disp8/32]`, SIB
 //! (`[reg+index*scale+disp]`) and RIP-relative. `ADC`/`SBB`, byte/word
-//! operands, `LEA`, `INT`/`INT3`, far jumps and the parity-based jumps
-//! `JP`/`JNP` are **not** implemented and fault explicitly.
+//! operands, SAR (`/7`), `LEA`, `INT`/`INT3`, far jumps and the
+//! parity-based jumps `JP`/`JNP` are **not** implemented and fault explicitly.
 //!
 //! # Flags
 //!
@@ -449,6 +450,11 @@ fn mnemonic_for<M: GuestMemory>(
         0x50..=0x57 => "push",
         0x58..=0x5F => "pop",
         0xB8..=0xBF => "mov",
+        0xC1 | 0xD1 | 0xD3 => match sub(modrm) {
+            Some(4) => "shl",
+            Some(5) => "shr",
+            _ => return None,
+        },
         0x89 => "mov",
         0x8B => "mov",
         0x8D => "lea",
@@ -907,6 +913,36 @@ impl X64Cpu {
                             Flow::Next
                         }
                     }
+                }
+            }
+            // Group-2 shifts by immediate (C1) and by 1 / CL (D1 / D3).
+            // ModRM.reg selects the operation, REX.R is ignored.
+            0xC1 | 0xD1 | 0xD3 => {
+                let (reg_field, target) = match self.decode_target(mem, cur, rex) {
+                    Ok(v) => v,
+                    Err(flow) => return flow,
+                };
+                let selector = reg_field & 0x7;
+                if selector != 4 && selector != 5 {
+                    return illegal(start, opcode, "only SHL /4 and SHR /5 are implemented");
+                }
+                let left = selector == 4;
+                let count = match opcode {
+                    0xC1 => match fetch_u8(mem, cur) {
+                        Ok(v) => v,
+                        Err(flow) => return flow,
+                    },
+                    0xD1 => 1,
+                    _ => self.regs[reg::RCX] as u8,
+                };
+                let old = match self.read_target(mem, target, cur.rip, start, width) {
+                    Ok(v) => v,
+                    Err(fault) => return Flow::Fault(fault),
+                };
+                let result = self.shift(left, old, count, width);
+                match self.write_target(mem, target, cur.rip, start, width, result) {
+                    Ok(()) => Flow::Next,
+                    Err(fault) => Flow::Fault(fault),
                 }
             }
             // CALL rel32
@@ -1474,6 +1510,61 @@ impl X64Cpu {
         }
         Some(result)
     }
+
+    /// Apply SHL (/4) or SHR (/5) with the Intel SDM flag semantics (M42.6).
+    ///
+    /// The count is masked to 5 bits (32-bit operands) or 6 bits (64-bit
+    /// operands) *before* execution. A masked count of zero leaves all
+    /// modelled flags unchanged but still writes the destination. `OF` is
+    /// defined only for count == 1; for larger counts it is preserved.
+    fn shift(&mut self, left: bool, value: u64, count: u8, width: u8) -> u64 {
+        let bits: u32 = if width == 8 { 64 } else { 32 };
+        let mask: u64 = if width == 8 {
+            u64::MAX
+        } else {
+            u32::MAX as u64
+        };
+        let value = value & mask;
+        let sign_bit = 1u64 << (bits - 1);
+        let masked = usize::from(count) & if width == 8 { 0x3F } else { 0x1F };
+        if masked == 0 {
+            // Architecturally: no flags change, destination still written.
+            return value;
+        }
+        let result = if left {
+            value.wrapping_shl(masked as u32) & mask
+        } else {
+            value >> (masked as u32)
+        };
+        let cf = if left {
+            (value >> (bits as usize - masked)) & 1 != 0
+        } else {
+            (value >> (masked - 1)) & 1 != 0
+        };
+        let of = if masked == 1 {
+            if left {
+                (result & sign_bit != 0) ^ cf
+            } else {
+                value & sign_bit != 0
+            }
+        } else {
+            self.rflags & FLAG_OF != 0 // undefined: preserve deterministically
+        };
+        self.rflags &= !(FLAG_CF | FLAG_ZF | FLAG_SF | FLAG_OF);
+        if cf {
+            self.rflags |= FLAG_CF;
+        }
+        if of {
+            self.rflags |= FLAG_OF;
+        }
+        if result == 0 {
+            self.rflags |= FLAG_ZF;
+        }
+        if result & sign_bit != 0 {
+            self.rflags |= FLAG_SF;
+        }
+        result
+    }
 }
 
 #[cfg(test)]
@@ -1863,6 +1954,109 @@ mod tests {
         assert_eq!(mem.read_u64(cpu.regs[reg::RSP]), Some(mem.base + 6));
         // The stale slot contents were never used as a jump target.
         assert_ne!(cpu.rip, 0xAAAA_AAAA_AAAA_AAAA);
+    }
+
+    #[test]
+    fn shl_and_shr_set_cf_of_sf_zf_per_intel_sdm() {
+        // mov eax, 0x40000000 ; shl eax,1  → 0x80000000, CF=0, OF=1, SF=1
+        let (mut cpu, mut mem) = machine(&[
+            0xB8, 0x00, 0x00, 0x00, 0x40, // mov eax, 0x40000000
+            0xC1, 0xE0, 0x01, // shl eax, 1
+        ]);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 0x8000_0000);
+        assert_eq!(cpu.rflags & FLAG_CF, 0);
+        assert_ne!(cpu.rflags & FLAG_OF, 0, "OF = MSB(result) xor CF");
+        assert_ne!(cpu.rflags & FLAG_SF, 0);
+        assert_eq!(cpu.rflags & FLAG_ZF, 0);
+
+        // shr eax,1 from 0x80000000 → 0x40000000, CF=0, OF=1 (original MSB)
+        let (mut cpu, mut mem) = machine(&[
+            0xB8, 0x00, 0x00, 0x00, 0x80, // mov eax, 0x80000000
+            0xC1, 0xE8, 0x01, // shr eax, 1
+        ]);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 0x4000_0000);
+        assert_eq!(cpu.rflags & FLAG_CF, 0);
+        assert_ne!(cpu.rflags & FLAG_OF, 0);
+        assert_eq!(cpu.rflags & FLAG_SF, 0);
+    }
+
+    #[test]
+    fn shift_count_is_masked_and_zero_preserves_flags() {
+        // shl eax,32 → count 0: value unchanged, flags unchanged.
+        let (mut cpu, mut mem) = machine(&[
+            0xB8, 0x78, 0x56, 0x34, 0x12, // mov eax, 0x12345678
+            0xC1, 0xE0, 0x20, // shl eax, 32 (masked to 0)
+        ]);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 0x1234_5678);
+        assert_eq!(cpu.rflags, FLAG_RESERVED, "all modelled flags unchanged");
+
+        // REX.W + shl rax,64 → count 0 on 64-bit operand.
+        let (mut cpu, mut mem) = machine(&[
+            0x48, 0xB8, 1, 0, 0, 0, 0, 0, 0, 0x80, // mov rax, 0x8000000000000001
+            0x48, 0xC1, 0xE0, 0x40, // shl rax, 64 (masked to 0)
+        ]);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 0x8000_0000_0000_0001);
+        assert_eq!(cpu.rflags, FLAG_RESERVED);
+    }
+
+    #[test]
+    fn shift_by_cl_uses_low_byte_and_masks_it() {
+        // mov cl,33 ; shl eax,cl → masked to 1 → same as shl eax,1.
+        let (mut cpu, mut mem) = machine(&[
+            0xB9, 0x21, 0x00, 0x00, 0x00, // mov ecx, 33
+            0xB8, 0x00, 0x00, 0x00, 0x40, // mov eax, 0x40000000
+            0xD3, 0xE0, // shl eax, cl
+        ]);
+        run(&mut cpu, &mut mem, 12);
+        assert_eq!(cpu.regs[reg::RAX], 0x8000_0000);
+        // D1 (by 1) must be equivalent.
+        let (mut cpu, mut mem) = machine(&[
+            0xB8, 0x00, 0x00, 0x00, 0x40, 0xD1, 0xE0, // shl eax, 1
+        ]);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 0x8000_0000);
+    }
+
+    #[test]
+    fn shift_memory_operand_and_zero_extend() {
+        // 32-bit write to a register must zero-extend (x86-64 rule).
+        let (mut cpu, mut mem) = machine(&[
+            0x48, 0xB8, 1, 0, 0, 0, 0, 0, 0, 0x80, // rax = high bit set
+            0xC1, 0xE0, 0x00, // shl eax, 0 → count 0, still writes eax
+        ]);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(
+            cpu.regs[reg::RAX],
+            1,
+            "upper 32 bits cleared by 32-bit write"
+        );
+
+        // Memory operand: shl qword [rax],3 with rax pointing into the buffer.
+        let (mut cpu, mut mem) = machine(&[0x48, 0xC1, 0x20, 0x03]);
+        cpu.regs[reg::RAX] = mem.base + 0x100;
+        assert!(mem.write_u64(mem.base + 0x100, 3));
+        run(&mut cpu, &mut mem, 4);
+        assert_eq!(mem.read_u64(mem.base + 0x100), Some(24));
+    }
+
+    #[test]
+    fn unsupported_shift_groups_fault_explicitly() {
+        // /7 (SAR) is not part of this extension.
+        let (mut cpu, mut mem) = machine(&[0xC1, 0xF8, 0x01]); // /7 = SAR
+        assert!(matches!(
+            cpu.step(&mut mem),
+            StepOutcome::Fault(CpuFault::IllegalInstruction { opcode: 0xC1, .. })
+        ));
+        // Byte-form C0 must fault too.
+        let (mut cpu, mut mem) = machine(&[0xC0, 0xE0, 0x01]);
+        assert!(matches!(
+            cpu.step(&mut mem),
+            StepOutcome::Fault(CpuFault::IllegalInstruction { opcode: 0xC0, .. })
+        ));
     }
 
     #[test]
