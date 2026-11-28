@@ -8,6 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod com;
 pub mod graphics;
 pub mod kernel;
 pub mod resolve;
@@ -299,6 +300,12 @@ impl HleRegistry {
                 state: ImplementationState::Implemented,
                 evidence: VM_EVIDENCE.into(),
             },
+            ModuleMeta {
+                name: "xh_vm.com.dll".into(),
+                role: "xHoly VM generic guest-COM object model (not an Xbox ABI)".into(),
+                state: ImplementationState::Implemented,
+                evidence: VM_EVIDENCE.into(),
+            },
         ];
         let names = [
             ("xh_vm.mem.dll", "VmQuery"),
@@ -318,6 +325,11 @@ impl HleRegistry {
             ("xh_vm.sync.dll", "MutexCreate"),
             ("xh_vm.sync.dll", "MutexLock"),
             ("xh_vm.sync.dll", "MutexUnlock"),
+            ("xh_vm.com.dll", "ComCreate"),
+            ("xh_vm.com.dll", "ComQueryInterface"),
+            ("xh_vm.com.dll", "ComAddRef"),
+            ("xh_vm.com.dll", "ComRelease"),
+            ("xh_vm.com.dll", "ComInvoke"),
         ];
         let functions = names
             .iter()

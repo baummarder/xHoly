@@ -52,8 +52,8 @@ fn registry_inventory_matches_the_documented_audit() {
         ImplementationState::Unknown
     );
     let vm = HleRegistry::with_xh_vm_entries();
-    assert_eq!(vm.modules.len(), 4);
-    assert_eq!(vm.functions.len(), 17);
+    assert_eq!(vm.modules.len(), 5);
+    assert_eq!(vm.functions.len(), 22);
     for module in &vm.modules {
         assert!(module.evidence.contains("NOT an Xbox API"));
     }

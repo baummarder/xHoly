@@ -55,6 +55,8 @@ pub enum HleFault {
     Memory(HeapError),
     /// Implementation-internal failure.
     Internal(String),
+    /// Generic guest-COM failure (M39; xHoly-owned, not an Xbox HRESULT).
+    Com(super::com::ComError),
 }
 
 impl fmt::Display for HleFault {
@@ -65,6 +67,7 @@ impl fmt::Display for HleFault {
             Self::OutOfMemory => f.write_str("guest heap exhausted"),
             Self::Memory(e) => write!(f, "guest memory: {e}"),
             Self::Internal(msg) => write!(f, "internal error: {msg}"),
+            Self::Com(error) => write!(f, "guest COM: {error}"),
         }
     }
 }
@@ -110,6 +113,8 @@ pub type HleFunction = fn(&mut HleContext, &[HleValue]) -> Result<HleValue, HleF
 pub struct HleContext {
     /// Guest heap backing the `xmem` shims.
     pub xmem: GuestHeap,
+    /// Generic guest-COM object table (xHoly-owned, not an Xbox ABI).
+    pub com: super::com::ComContext,
     /// Deterministic guest thread/event/mutex state (xHoly VM service).
     pub kernel: super::kernel::KernelContext,
     /// Deterministic VM tick/info state (xHoly VM service).
@@ -120,6 +125,7 @@ impl Default for HleContext {
     fn default() -> Self {
         Self {
             xmem: GuestHeap::with_defaults(),
+            com: super::com::ComContext::new(),
             kernel: super::kernel::KernelContext::new(),
             system: super::system::SystemContext::new(),
         }
@@ -293,7 +299,7 @@ impl HleRuntime {
         runtime
             .register("xmem.dll", "XMemFree", xmem_free, SHIM_EVIDENCE, 2)
             .expect("XMemFree registry entry");
-        let services: [(&str, &str, HleFunction, u8); 17] = [
+        let services: [(&str, &str, HleFunction, u8); 22] = [
             ("xh_vm.mem.dll", "VmQuery", vm_query, 1),
             ("xh_vm.mem.dll", "VmProtect", vm_protect, 2),
             ("xh_vm.mem.dll", "VmStats", vm_stats, 0),
@@ -311,6 +317,11 @@ impl HleRuntime {
             ("xh_vm.sync.dll", "MutexCreate", vm_mutex_create, 0),
             ("xh_vm.sync.dll", "MutexLock", vm_mutex_lock, 3),
             ("xh_vm.sync.dll", "MutexUnlock", vm_mutex_unlock, 2),
+            ("xh_vm.com.dll", "ComCreate", com_create, 2),
+            ("xh_vm.com.dll", "ComQueryInterface", com_query_interface, 2),
+            ("xh_vm.com.dll", "ComAddRef", com_add_ref, 1),
+            ("xh_vm.com.dll", "ComRelease", com_release, 1),
+            ("xh_vm.com.dll", "ComInvoke", com_invoke, 3),
         ];
         for (module, symbol, func, arity) in services {
             runtime
@@ -809,6 +820,80 @@ fn vm_mutex_unlock(ctx: &mut HleContext, args: &[HleValue]) -> Result<HleValue, 
         super::kernel::WaitResult::Ready => 0,
         _ => 2,
     }))
+}
+
+// --- Generic guest-COM services (M39) ----------------------------------
+//
+// xHoly-owned object model, explicitly NOT an Xbox ABI. No Microsoft IID
+// or vtable order is encoded here: interface tags are opaque values that
+// must first be registered with evidence through `ComContext::register_iid`.
+
+/// `ComCreate(iid, refs)` → guest interface address.
+///
+/// The returned value is a **guest address** of an 8-byte interface cell in
+/// the guest heap; no host pointer is ever returned.
+fn com_create(ctx: &mut HleContext, args: &[HleValue]) -> Result<HleValue, HleFault> {
+    let (iid, refs) = match args {
+        [HleValue::Unsigned(iid), HleValue::Unsigned(refs)] => (*iid, *refs),
+        _ => return Err(HleFault::InvalidArgument("ComCreate(iid, refs)")),
+    };
+    let tag = super::com::Iid::new(iid);
+    let (_, addr) = ctx
+        .com
+        .create_object(&mut ctx.xmem, tag, refs as u32)
+        .map_err(HleFault::Com)?;
+    Ok(HleValue::Unsigned(addr.value()))
+}
+
+/// `ComQueryInterface(guest_addr, iid)` → guest interface address.
+fn com_query_interface(ctx: &mut HleContext, args: &[HleValue]) -> Result<HleValue, HleFault> {
+    let (addr, iid) = match args {
+        [HleValue::Unsigned(addr), HleValue::Unsigned(iid)] => (*addr, *iid),
+        _ => return Err(HleFault::InvalidArgument("ComQueryInterface(addr, iid)")),
+    };
+    let (id, _) = ctx.com.resolve_address(addr).map_err(HleFault::Com)?;
+    let interface = ctx
+        .com
+        .query_interface(id, super::com::Iid::new(iid))
+        .map_err(HleFault::Com)?;
+    Ok(HleValue::Unsigned(interface.value()))
+}
+
+/// `ComAddRef(guest_addr)` → new reference count.
+fn com_add_ref(ctx: &mut HleContext, args: &[HleValue]) -> Result<HleValue, HleFault> {
+    let addr = match args {
+        [HleValue::Unsigned(addr)] => *addr,
+        _ => return Err(HleFault::InvalidArgument("ComAddRef(addr)")),
+    };
+    let (id, _) = ctx.com.resolve_address(addr).map_err(HleFault::Com)?;
+    let refs = ctx.com.add_ref(id).map_err(HleFault::Com)?;
+    Ok(HleValue::Unsigned(refs as u64))
+}
+
+/// `ComRelease(guest_addr)` → remaining reference count.
+fn com_release(ctx: &mut HleContext, args: &[HleValue]) -> Result<HleValue, HleFault> {
+    let addr = match args {
+        [HleValue::Unsigned(addr)] => *addr,
+        _ => return Err(HleFault::InvalidArgument("ComRelease(addr)")),
+    };
+    let (id, _) = ctx.com.resolve_address(addr).map_err(HleFault::Com)?;
+    let refs = ctx.com.release(&mut ctx.xmem, id).map_err(HleFault::Com)?;
+    Ok(HleValue::Unsigned(refs as u64))
+}
+
+/// `ComInvoke(guest_addr, method_index, arg)` → host method result.
+fn com_invoke(ctx: &mut HleContext, args: &[HleValue]) -> Result<HleValue, HleFault> {
+    let (addr, index, value) = match args {
+        [HleValue::Unsigned(addr), HleValue::Unsigned(index), HleValue::Unsigned(value)] => {
+            (*addr, *index, *value)
+        }
+        _ => return Err(HleFault::InvalidArgument("ComInvoke(addr, index, value)")),
+    };
+    let result = ctx
+        .com
+        .invoke(addr, index, &[value])
+        .map_err(HleFault::Com)?;
+    Ok(HleValue::Unsigned(result))
 }
 
 #[cfg(test)]
