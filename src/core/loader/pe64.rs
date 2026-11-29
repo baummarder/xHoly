@@ -928,6 +928,43 @@ pub fn synthetic_muldiv_guest() -> Vec<u8> {
     bytes
 }
 
+/// Successful exit marker written to `RAX` by the M61-B bit guest.
+pub const SYNTHETIC_BITOPS_RESULT: u64 = 0x4D62;
+
+/// Entry code of the M61-B byte/bit guest (RVA `0x1000`).
+///
+/// Exercises `BTS`/`BT`/`BTR` on a register, byte `ROL`, byte `SAR`
+/// and the resulting CF/ZF state before returning the success marker.
+pub const SYNTHETIC_BITOPS_CODE: &[u8] = &[
+    0xB8, 0x00, 0x00, 0x00, 0x00, // mov eax, 0
+    0xB9, 0x05, 0x00, 0x00, 0x00, // mov ecx, 5
+    0x0F, 0xAB, 0xC8, //           bts eax, ecx
+    0x0F, 0xA3, 0xC8, //           bt eax, ecx → CF=1
+    0x73, 0x20, //                 jnc failure (0x32)
+    0x0F, 0xB3, 0xC8, //           btr eax, ecx
+    0x85, 0xC0, //                 test eax, eax
+    0x75, 0x19, //                 jnz failure
+    0xB0, 0x80, //                 mov al, 0x80
+    0xC0, 0xC0, 0x01, //           rol al, 1 → AL=1, CF=1
+    0x3C, 0x01, //                 cmp al, 1
+    0x75, 0x10, //                 jne failure
+    0xB2, 0x80, //                 mov dl, 0x80
+    0xC0, 0xFA, 0x01, //           sar dl, 1 → DL=0xC0
+    0x80, 0xFA, 0xC0, //           cmp dl, 0xC0
+    0x75, 0x06, //                 jne failure
+    0xB8, 0x62, 0x4D, 0x00, 0x00, // mov eax, 0x4D62 (success)
+    0xC3, //                         ret
+    0xB8, 0x00, 0x00, 0x00, 0x00, // failure: mov eax, 0
+    0xC3, //                         ret
+];
+
+/// Build the M61-B byte/bit guest.
+pub fn synthetic_bitops_guest() -> Vec<u8> {
+    let mut bytes = synthetic_pe_calling("xmem.dll", "XMemAlloc");
+    bytes[0x400..0x400 + SYNTHETIC_BITOPS_CODE.len()].copy_from_slice(SYNTHETIC_BITOPS_CODE);
+    bytes
+}
+
 pub fn synthetic_pe_calling(module: &str, symbol: &str) -> Vec<u8> {
     assert!(
         module.len() <= 15,

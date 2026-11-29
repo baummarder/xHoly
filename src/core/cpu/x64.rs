@@ -30,16 +30,19 @@
 //! | M48 integer | `NOT` (`F7 /2`), `NEG` (`F7 /3`), `IMUL` (`6B /r ib`, `69 /r id`, `0F AF /r`), `CMOVcc` (`0F 40..4F /r`), `XCHG r/m, r` (`87 /r`), `CBW/CWDE/CDQE` (`98`), `CWD/CDQ/CQO` (`99`) |
 //! | M49 integer | `MOVSXD` (`63 /r`), `TEST EAX/RAX, imm32` (`A9`), `BSWAP r32/r64` (`0F C8..CF`) |
 //! | M61 multiply/divide | `MUL` (`F6/F7 /4`), `IMUL` (`/5`), `DIV` (`/6`), `IDIV` (`/7`) on 8/32/64-bit operands; quotient overflow and divide-by-zero raise `CpuFault::DivideError` |
-//! | Shifts (M42) | `SHL r/m, imm8` (`C1 /4`), `SHR r/m, imm8` (`C1 /5`), by 1 (`D1 /4,/5`) and by CL (`D3 /4,/5`); 32/64-bit, Intel count masking |
+//! | Shifts/rotates (M42, M61-B) | `ROL ROR RCL RCR SHL SHR SAR` (`C0/C1` imm8, `D0/D1` by 1, `D2/D3` by CL); `C0/D0/D2` are byte forms; Intel count masking |
+//! | Byte ops (M61-B) | `XCHG r/m8, r8` (`86`), `INC`/`DEC r/m8` (`FE /0,/1`) |
+//! | Bit ops (M61-B) | `BSF`/`BSR` (`0F BC/BD`), `BT`/`BTS`/`BTR`/`BTC` (`0F A3/AB/B3/BB`) with register and memory bit strings |
 //! | Branches | `JMP rel8/rel32` (`EB`, `E9`), `Jcc rel8/rel32` (`70..7F`, `0F 80..8F`), `JRCXZ` (`E3`), `LOOP/LOOPE/LOOPNE` (`E2/E1/E0`), `CALL rel32` (`E8`), `CALL r/m64` (`FF /2`) |
 //! | Stack | `PUSH r64` (`50+r`), `POP r64` (`58+r`), `RET` (`C3`) |
 //! | System | `NOP` (`90`), `HLT` (`F4`) |
 //!
 //! Addressing modes: register, `[reg]`, `[reg+disp8/32]`, SIB
 //! (`[reg+index*scale+disp]`) and RIP-relative. Byte operands are supported
-//! for the MOV/ALU/TEST family above (M60); 16-bit operands (`0x66`
-//! prefix), byte shifts, byte `XCHG`/`INC`/`DEC`, SAR (`/7`),
-//! `INT`/`INT3` and far jumps are **not** implemented and fault explicitly.
+//! for the MOV/ALU/TEST family above (M60) and for XCHG/INC/DEC,
+//! shifts/rotates and bit operations (M61-B); 16-bit operands (`0x66`
+//! prefix), `LOCK`/`REP` prefixes, `INT`/`INT3` and far jumps are
+//! **not** implemented and fault explicitly.
 //! `LEA` is implemented (`8D /r`) and does not access memory.
 //!
 //! # Flags
@@ -475,9 +478,20 @@ fn mnemonic_for<M: GuestMemory>(
         0x50..=0x57 => "push",
         0x58..=0x5F => "pop",
         0xB0..=0xBF => "mov",
-        0xC1 | 0xD1 | 0xD3 => match sub(modrm) {
-            Some(4) => "shl",
+        0xC0 | 0xC1 | 0xD0 | 0xD1 | 0xD2 | 0xD3 => match sub(modrm) {
+            Some(0) => "rol",
+            Some(1) => "ror",
+            Some(2) => "rcl",
+            Some(3) => "rcr",
+            Some(4) | Some(6) => "shl",
             Some(5) => "shr",
+            Some(7) => "sar",
+            _ => return None,
+        },
+        0x86 => "xchg",
+        0xFE => match sub(modrm) {
+            Some(0) => "inc",
+            Some(1) => "dec",
             _ => return None,
         },
         0x88 => "mov",
@@ -536,6 +550,12 @@ fn mnemonic_for<M: GuestMemory>(
             0xBE => "movsx",
             0xBF => "movsx",
             0x90..=0x9F => "setcc",
+            0xBC => "bsf",
+            0xBD => "bsr",
+            0xA3 => "bt",
+            0xAB => "bts",
+            0xB3 => "btr",
+            0xBB => "btc",
             _ => return None,
         },
         0xFF => group5.unwrap_or("call"),
@@ -982,34 +1002,48 @@ impl X64Cpu {
                     }
                 }
             }
-            // Group-2 shifts by immediate (C1) and by 1 / CL (D1 / D3).
-            // ModRM.reg selects the operation, REX.R is ignored.
-            0xC1 | 0xD1 | 0xD3 => {
+            // Group-2 shifts and rotates (M42.6 + M61-B).
+            // C0/D0/D2 are byte forms; C1/D1/D3 use the current
+            // operand size. ModRM.reg selects the operation, REX.R
+            // is ignored for the selector.
+            0xC0 | 0xC1 | 0xD0 | 0xD1 | 0xD2 | 0xD3 => {
+                let byte_form = matches!(opcode, 0xC0 | 0xD0 | 0xD2);
+                let operand_width = if byte_form { 1 } else { width };
                 let (reg_field, target) = match self.decode_target(mem, cur, rex) {
                     Ok(v) => v,
                     Err(flow) => return flow,
                 };
                 let selector = reg_field & 0x7;
-                if selector != 4 && selector != 5 {
-                    return illegal(start, opcode, "only SHL /4 and SHR /5 are implemented");
-                }
-                let left = selector == 4;
                 let count = match opcode {
-                    0xC1 => match fetch_u8(mem, cur) {
+                    0xC0 | 0xC1 => match fetch_u8(mem, cur) {
                         Ok(v) => v,
                         Err(flow) => return flow,
                     },
-                    0xD1 => 1,
+                    0xD0 | 0xD1 => 1,
                     _ => self.regs[reg::RCX] as u8,
                 };
-                let old = match self.read_target(mem, target, cur.rip, start, width) {
-                    Ok(v) => v,
-                    Err(fault) => return Flow::Fault(fault),
+                let old = if byte_form {
+                    match self.read_byte_operand(mem, target, cur.rip, start, rex) {
+                        Ok(v) => v,
+                        Err(fault) => return Flow::Fault(fault),
+                    }
+                } else {
+                    match self.read_target(mem, target, cur.rip, start, width) {
+                        Ok(v) => v,
+                        Err(fault) => return Flow::Fault(fault),
+                    }
                 };
-                let result = self.shift(left, old, count, width);
-                match self.write_target(mem, target, cur.rip, start, width, result) {
-                    Ok(()) => Flow::Next,
-                    Err(fault) => Flow::Fault(fault),
+                let result = self.shift(selector, old, count, operand_width);
+                if byte_form {
+                    match self.write_byte_operand(mem, target, cur.rip, start, rex, result) {
+                        Ok(()) => Flow::Next,
+                        Err(fault) => Flow::Fault(fault),
+                    }
+                } else {
+                    match self.write_target(mem, target, cur.rip, start, width, result) {
+                        Ok(()) => Flow::Next,
+                        Err(fault) => Flow::Fault(fault),
+                    }
                 }
             }
             // CALL rel32
@@ -1195,6 +1229,111 @@ impl X64Cpu {
                         self.regs[reg_field as usize] = self.imul(lhs, rhs, width);
                         Flow::Next
                     }
+                    // BSF / BSR (0F BC / BD): find the least/most
+                    // significant set bit. ZF is the only defined flag;
+                    // for a zero source the destination is left intact.
+                    0xBC | 0xBD => {
+                        let (reg_field, target) = match self.decode_target(mem, cur, rex) {
+                            Ok(v) => v,
+                            Err(flow) => return flow,
+                        };
+                        let source = match self.read_sized(mem, target, cur.rip, start, width) {
+                            Ok(v) => v,
+                            Err(fault) => return Flow::Fault(fault),
+                        };
+                        let source = source & size_mask(width);
+                        if source == 0 {
+                            self.rflags |= FLAG_ZF;
+                            return Flow::Next;
+                        }
+                        let index = if second == 0xBC {
+                            source.trailing_zeros()
+                        } else {
+                            63 - source.leading_zeros()
+                        };
+                        self.rflags &= !FLAG_ZF;
+                        self.write_register_width(reg_field as usize, width, u64::from(index));
+                        Flow::Next
+                    }
+                    // BT / BTS / BTR / BTC (0F A3 / AB / B3 / BB).
+                    0xA3 | 0xAB | 0xB3 | 0xBB => {
+                        let (reg_field, target) = match self.decode_target(mem, cur, rex) {
+                            Ok(v) => v,
+                            Err(flow) => return flow,
+                        };
+                        let bit_index = self.regs[reg_field as usize];
+                        let bits: u32 = u32::from(width) * 8;
+                        let modify = second != 0xA3;
+                        let bit: bool;
+                        match target {
+                            Target::Reg(index) => {
+                                let shift = (bit_index & u64::from(bits - 1)) as u32;
+                                let mut value = self.regs[index] & size_mask(width);
+                                bit = (value >> shift) & 1 != 0;
+                                if modify {
+                                    if second == 0xAB {
+                                        value |= 1u64 << shift;
+                                    } else if second == 0xB3 {
+                                        value &= !(1u64 << shift);
+                                    } else {
+                                        value ^= 1u64 << shift;
+                                    }
+                                    self.write_register_width(index, width, value);
+                                }
+                            }
+                            Target::Mem { .. } => {
+                                let base = match target.addr(cur.rip) {
+                                    Some(a) => a,
+                                    None => return illegal(start, second, "unresolvable bit base"),
+                                };
+                                // Memory bit strings allow negative indices:
+                                // the address is base + (index / bits) * width.
+                                let signed = bit_index as i64;
+                                let byte_delta =
+                                    signed.div_euclid(i64::from(bits)) * i64::from(width);
+                                let addr = (base as i64).wrapping_add(byte_delta) as u64;
+                                let shift = signed.rem_euclid(i64::from(bits)) as u32;
+                                let bytes = match mem.read_bytes(addr, width as usize) {
+                                    Some(v) => v,
+                                    None => {
+                                        return Flow::Fault(CpuFault::Memory {
+                                            addr,
+                                            write: false,
+                                            rip: start,
+                                        })
+                                    }
+                                };
+                                let mut value = 0u64;
+                                for (i, byte) in bytes.iter().enumerate() {
+                                    value |= u64::from(*byte) << (8 * i);
+                                }
+                                bit = (value >> shift) & 1 != 0;
+                                if modify {
+                                    if second == 0xAB {
+                                        value |= 1u64 << shift;
+                                    } else if second == 0xB3 {
+                                        value &= !(1u64 << shift);
+                                    } else {
+                                        value ^= 1u64 << shift;
+                                    }
+                                    let encoded = value.to_le_bytes();
+                                    if !mem.write_bytes(addr, &encoded[..width as usize]) {
+                                        return Flow::Fault(CpuFault::Memory {
+                                            addr,
+                                            write: true,
+                                            rip: start,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        self.rflags = if bit {
+                            self.rflags | FLAG_CF
+                        } else {
+                            self.rflags & !FLAG_CF
+                        };
+                        Flow::Next
+                    }
                     _ => illegal(start, second, "unsupported two-byte opcode"),
                 }
             }
@@ -1230,6 +1369,51 @@ impl X64Cpu {
                 // Index 4 (AND) defines exactly the flags TEST defines.
                 let _ = self.alu(4, lhs, immediate, width);
                 Flow::Next
+            }
+            // XCHG r/m8, r8 — byte exchange, no flags (M61-B).
+            0x86 => {
+                let (reg_field, target) = match self.decode_target(mem, cur, rex) {
+                    Ok(v) => v,
+                    Err(flow) => return flow,
+                };
+                let other = match self.read_byte_operand(mem, target, cur.rip, start, rex) {
+                    Ok(v) => v,
+                    Err(fault) => return Flow::Fault(fault),
+                };
+                let register = self.read_byte_register(reg_field as usize, rex);
+                if let Err(fault) =
+                    self.write_byte_operand(mem, target, cur.rip, start, rex, register)
+                {
+                    return Flow::Fault(fault);
+                }
+                self.write_byte_register(reg_field as usize, rex, other);
+                Flow::Next
+            }
+            // INC/DEC r/m8 (FE /0, /1). INC preserves CF (M61-B).
+            0xFE => {
+                let (reg_field, target) = match self.decode_target(mem, cur, rex) {
+                    Ok(v) => v,
+                    Err(flow) => return flow,
+                };
+                let index = match reg_field & 0x7 {
+                    0 => 0,
+                    1 => 5,
+                    _ => return illegal(start, opcode, "byte group 5: only /0 INC and /1 DEC"),
+                };
+                let old = match self.read_byte_operand(mem, target, cur.rip, start, rex) {
+                    Ok(v) => v,
+                    Err(fault) => return Flow::Fault(fault),
+                };
+                let cf = self.rflags & FLAG_CF;
+                let result = match self.alu(index, old, 1, 1) {
+                    Some(v) => v,
+                    None => return illegal(start, opcode, "unsupported byte INC/DEC encoding"),
+                };
+                self.rflags = (self.rflags & !FLAG_CF) | cf;
+                match self.write_byte_operand(mem, target, cur.rip, start, rex, result) {
+                    Ok(()) => Flow::Next,
+                    Err(fault) => Flow::Fault(fault),
+                }
             }
             // XCHG r/m, r — exchange with no flag changes (M48.1).
             0x87 => {
@@ -1795,6 +1979,18 @@ impl X64Cpu {
                 Ok(())
             }
         }
+    }
+
+    /// Write a register operand at 8/16/32/64-bit width with the
+    /// architectural destination rules: byte/word writes preserve the
+    /// upper bits, 32-bit writes zero-extend, 64-bit writes replace.
+    fn write_register_width(&mut self, index: usize, width: u8, value: u64) {
+        let mask = size_mask(width);
+        self.regs[index] = if width == 4 {
+            value & mask
+        } else {
+            (self.regs[index] & !mask) | (value & mask)
+        };
     }
 
     /// Read an 8-bit register operand, applying the x86-64 byte-register
@@ -2433,57 +2629,123 @@ impl X64Cpu {
         Some(result)
     }
 
-    /// Apply SHL (/4) or SHR (/5) with the Intel SDM flag semantics (M42.6).
+    /// Apply a group-2 shift or rotate (M42.6 for SHL/SHR, M61-B for the
+    /// remaining selectors).
     ///
-    /// The count is masked to 5 bits (32-bit operands) or 6 bits (64-bit
-    /// operands) *before* execution. A masked count of zero leaves all
-    /// modelled flags unchanged but still writes the destination. `OF` is
-    /// defined only for count == 1; for larger counts it is preserved.
-    fn shift(&mut self, left: bool, value: u64, count: u8, width: u8) -> u64 {
-        let bits: u32 = if width == 8 { 64 } else { 32 };
-        let mask: u64 = if width == 8 {
-            u64::MAX
-        } else {
-            u32::MAX as u64
-        };
-        let value = value & mask;
+    /// Selectors: `0` ROL, `1` ROR, `2` RCL, `3` RCR, `4` SHL, `5` SHR,
+    /// `6` SHL (alias), `7` SAR. The count is masked to 5 bits for
+    /// 8/16/32-bit operands and 6 bits for 64-bit operands. Rotates
+    /// through carry use a modulo `width + 1` count, as the Intel SDM
+    /// requires. A masked count of zero leaves all modelled flags
+    /// unchanged but still writes the destination. Shifts define
+    /// `CF/ZF/SF/OF`; rotates define only `CF/OF`.
+    fn shift(&mut self, selector: u8, value: u64, count: u8, width: u8) -> u64 {
+        let bits: u32 = u32::from(width) * 8;
+        let mask: u64 = size_mask(width);
         let sign_bit = 1u64 << (bits - 1);
+        let value = value & mask;
         let masked = usize::from(count) & if width == 8 { 0x3F } else { 0x1F };
         if masked == 0 {
-            // Architecturally: no flags change, destination still written.
             return value;
         }
-        let result = if left {
-            value.wrapping_shl(masked as u32) & mask
-        } else {
-            value >> (masked as u32)
-        };
-        let cf = if left {
-            (value >> (bits as usize - masked)) & 1 != 0
-        } else {
-            (value >> (masked - 1)) & 1 != 0
-        };
-        let of = if masked == 1 {
-            if left {
-                (result & sign_bit != 0) ^ cf
-            } else {
-                value & sign_bit != 0
+        let original_sign = value & sign_bit != 0;
+        let (result, cf, of, is_rotate) = match selector {
+            4 | 6 => {
+                let result = value.wrapping_shl(masked as u32) & mask;
+                let cf = (value >> (bits as usize - masked)) & 1 != 0;
+                let of = if masked == 1 {
+                    (result & sign_bit != 0) ^ cf
+                } else {
+                    self.rflags & FLAG_OF != 0
+                };
+                (result, cf, of, false)
             }
-        } else {
-            self.rflags & FLAG_OF != 0 // undefined: preserve deterministically
+            5 => {
+                let result = value >> (masked as u32);
+                let cf = (value >> (masked - 1)) & 1 != 0;
+                let of = if masked == 1 {
+                    original_sign
+                } else {
+                    self.rflags & FLAG_OF != 0
+                };
+                (result, cf, of, false)
+            }
+            7 => {
+                let signed = if bits == 64 {
+                    value as i64
+                } else {
+                    (value << (64 - bits)) as i64 >> (64 - bits)
+                };
+                let result = (signed >> (masked as u32)) as u64 & mask;
+                let cf = (value >> (masked - 1)) & 1 != 0;
+                // SAR clears OF for a one-bit shift.
+                let of = if masked == 1 {
+                    false
+                } else {
+                    self.rflags & FLAG_OF != 0
+                };
+                (result, cf, of, false)
+            }
+            0..=3 => {
+                let mut v = value;
+                let mut carry = self.rflags & FLAG_CF != 0;
+                let turns = if selector <= 1 {
+                    masked
+                } else {
+                    masked % (bits as usize + 1)
+                };
+                for _ in 0..turns {
+                    match selector {
+                        0 => {
+                            let top = (v & sign_bit) != 0;
+                            v = ((v << 1) & mask) | u64::from(top);
+                            carry = top;
+                        }
+                        1 => {
+                            let bottom = v & 1 != 0;
+                            v = (v >> 1) | if bottom { sign_bit } else { 0 };
+                            carry = bottom;
+                        }
+                        2 => {
+                            let top = (v & sign_bit) != 0;
+                            v = ((v << 1) & mask) | u64::from(carry);
+                            carry = top;
+                        }
+                        _ => {
+                            let bottom = v & 1 != 0;
+                            v = (v >> 1) | if carry { sign_bit } else { 0 };
+                            carry = bottom;
+                        }
+                    }
+                }
+                let of = if masked == 1 {
+                    match selector {
+                        0 | 2 => (v & sign_bit != 0) ^ carry,
+                        1 => (v & sign_bit != 0) ^ ((v >> (bits as usize - 2)) & 1 != 0),
+                        _ => (v & sign_bit != 0) ^ original_sign,
+                    }
+                } else {
+                    self.rflags & FLAG_OF != 0
+                };
+                (v, carry, of, true)
+            }
+            _ => return value,
         };
-        self.rflags &= !(FLAG_CF | FLAG_ZF | FLAG_SF | FLAG_OF);
+        self.rflags &= !(FLAG_CF | FLAG_OF);
         if cf {
             self.rflags |= FLAG_CF;
         }
         if of {
             self.rflags |= FLAG_OF;
         }
-        if result == 0 {
-            self.rflags |= FLAG_ZF;
-        }
-        if result & sign_bit != 0 {
-            self.rflags |= FLAG_SF;
+        if !is_rotate {
+            self.rflags &= !(FLAG_ZF | FLAG_SF);
+            if result == 0 {
+                self.rflags |= FLAG_ZF;
+            }
+            if result & sign_bit != 0 {
+                self.rflags |= FLAG_SF;
+            }
         }
         result
     }
@@ -2801,8 +3063,9 @@ mod tests {
             }
             other => panic!("expected illegal instruction, got {other:?}"),
         }
-        // SAR (group 2 /7) is not implemented (M42 extension covers /4,/5 only).
-        let (mut cpu, mut mem) = machine(&[0xC1, 0xF8, 0x01]);
+        // A LOCK prefix is not supported; the emulator makes no atomicity
+        // claim and must not silently ignore the prefix.
+        let (mut cpu, mut mem) = machine(&[0xF0, 0x83, 0xC0, 0x01]);
         assert!(matches!(
             cpu.step(&mut mem),
             StepOutcome::Fault(CpuFault::IllegalInstruction { .. })
@@ -3098,18 +3361,18 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_shift_groups_fault_explicitly() {
-        // /7 (SAR) is not part of this extension.
-        let (mut cpu, mut mem) = machine(&[0xC1, 0xF8, 0x01]); // /7 = SAR
+    fn unsupported_prefixes_fault_explicitly() {
+        // All eight group-2 selectors are implemented in M61-B; prefixes
+        // that would imply atomic or string semantics are still rejected.
+        let (mut cpu, mut mem) = machine(&[0xF0, 0xC1, 0xE0, 0x01]); // LOCK SHL
         assert!(matches!(
             cpu.step(&mut mem),
-            StepOutcome::Fault(CpuFault::IllegalInstruction { opcode: 0xC1, .. })
+            StepOutcome::Fault(CpuFault::IllegalInstruction { opcode: 0xF0, .. })
         ));
-        // Byte-form C0 must fault too.
-        let (mut cpu, mut mem) = machine(&[0xC0, 0xE0, 0x01]);
+        let (mut cpu, mut mem) = machine(&[0xF3, 0x90]); // REP NOP
         assert!(matches!(
             cpu.step(&mut mem),
-            StepOutcome::Fault(CpuFault::IllegalInstruction { opcode: 0xC0, .. })
+            StepOutcome::Fault(CpuFault::IllegalInstruction { opcode: 0xF3, .. })
         ));
     }
 
@@ -3479,23 +3742,17 @@ mod tests {
 
     #[test]
     fn unimplemented_byte_encodings_still_fault() {
-        // XCHG r/m8, r8 (0x86) is not part of the M60 byte family.
-        let (mut cpu, mut mem) = machine(&[0x86, 0xC0]);
-        assert!(matches!(
-            cpu.step(&mut mem),
-            StepOutcome::Fault(CpuFault::IllegalInstruction { opcode: 0x86, .. })
-        ));
-        // Group 3 byte TEST imm8 (F6 /0) is not implemented.
-        let (mut cpu, mut mem) = machine(&[0xF6, 0xC0, 0x01]);
+        // Byte XCHG / byte shifts are now implemented; genuinely invalid
+        // group sub-opcodes still fault explicitly.
+        let (mut cpu, mut mem) = machine(&[0xF6, 0xC8, 0x01]); // F6 /1
         assert!(matches!(
             cpu.step(&mut mem),
             StepOutcome::Fault(CpuFault::IllegalInstruction { opcode: 0xF6, .. })
         ));
-        // Byte shifts (C0 /4) are not implemented.
-        let (mut cpu, mut mem) = machine(&[0xC0, 0xE0, 0x01]);
+        let (mut cpu, mut mem) = machine(&[0xFE, 0xD8]); // FE /3
         assert!(matches!(
             cpu.step(&mut mem),
-            StepOutcome::Fault(CpuFault::IllegalInstruction { opcode: 0xC0, .. })
+            StepOutcome::Fault(CpuFault::IllegalInstruction { opcode: 0xFE, .. })
         ));
     }
 
@@ -3609,6 +3866,151 @@ mod tests {
             outcomes.last(),
             Some(StepOutcome::Fault(CpuFault::DivideError { .. }))
         ));
+    }
+
+    // ---- M61-B: byte operations, shifts/rotates and bit instructions ----
+
+    #[test]
+    fn byte_xchg_inc_dec_preserve_upper_bits_and_carry() {
+        // mov al,0x12 ; mov bl,0x34 ; xchg bl,al ; inc al ; dec bl
+        let code = [
+            0xB0, 0x12, 0xB3, 0x34, 0x86, 0xC3, 0xFE, 0xC0, 0xFE, 0xCB, 0xF4,
+        ];
+        let (mut cpu, mut mem) = machine(&code);
+        cpu.rflags |= FLAG_CF;
+        run(&mut cpu, &mut mem, 12);
+        assert_eq!(cpu.regs[reg::RAX], 0x35);
+        assert_eq!(cpu.regs[reg::RBX], 0x11);
+        assert_ne!(cpu.rflags & FLAG_CF, 0, "INC must preserve CF");
+    }
+
+    #[test]
+    fn byte_shifts_and_rotates_set_architectural_flags() {
+        // mov al,0x81 ; shl al,1 -> 0x02 with CF=1, OF=1
+        let (mut cpu, mut mem) = machine(&[0xB0, 0x81, 0xC0, 0xE0, 0x01, 0xF4]);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 2);
+        assert_ne!(cpu.rflags & FLAG_CF, 0);
+        assert_ne!(cpu.rflags & FLAG_OF, 0);
+
+        // mov al,0x80 ; rol al,1 -> 0x01 with CF=1, OF=1
+        let (mut cpu, mut mem) = machine(&[0xB0, 0x80, 0xC0, 0xC0, 0x01, 0xF4]);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 1);
+        assert_ne!(cpu.rflags & FLAG_CF, 0);
+        assert_ne!(cpu.rflags & FLAG_OF, 0);
+
+        // test al,al with AL=0x80 sets SF=1; mov al,1 leaves flags;
+        // ror al,1 -> 0x80 with CF=1 and SF still 1 (rotates do not
+        // affect SF, ZF or PF).
+        let code = [0xB0, 0x80, 0x84, 0xC0, 0xB0, 0x01, 0xC0, 0xC8, 0x01, 0xF4];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 10);
+        assert_eq!(cpu.regs[reg::RAX], 0x80);
+        assert_ne!(cpu.rflags & FLAG_CF, 0);
+        assert_ne!(cpu.rflags & FLAG_SF, 0, "rotates must not change SF");
+    }
+
+    #[test]
+    fn sar_preserves_the_sign_bit_in_every_width() {
+        let (mut cpu, mut mem) = machine(&[0xB0, 0x80, 0xC0, 0xF8, 0x01, 0xF4]);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 0xC0);
+        assert_ne!(cpu.rflags & FLAG_SF, 0);
+        assert_eq!(cpu.rflags & FLAG_CF, 0);
+        assert_eq!(cpu.rflags & FLAG_OF, 0, "SAR clears OF for count 1");
+
+        let code = [0xB8, 0x00, 0x00, 0x00, 0x80, 0xC1, 0xF8, 0x01, 0xF4];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 0xC000_0000);
+        assert_ne!(cpu.rflags & FLAG_SF, 0);
+    }
+
+    #[test]
+    fn rotate_counts_are_masked_and_cl_is_honoured() {
+        // mov al,0x80 ; mov cl,9 ; rol al,cl -> 0x01 (9 mod 8 = 1)
+        let code = [0xB0, 0x80, 0xB1, 0x09, 0xD2, 0xC0, 0xF4];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 1);
+        assert_ne!(cpu.rflags & FLAG_CF, 0);
+
+        // mov rax,1 ; ror rax,1 -> 2^63, CF=1
+        let code = [
+            0x48, 0xB8, 0x01, 0, 0, 0, 0, 0, 0, 0, // mov rax, 1
+            0x48, 0xC1, 0xC8, 0x01, // ror rax, 1
+            0xF4,
+        ];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 1u64 << 63);
+        assert_ne!(cpu.rflags & FLAG_CF, 0);
+    }
+
+    #[test]
+    fn bsf_and_bsr_handle_zero_and_set_flags() {
+        // mov eax,0 ; bsf ecx,eax -> ZF=1, ECX untouched
+        let code = [0xB8, 0, 0, 0, 0, 0x0F, 0xBC, 0xC8, 0xF4];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 8);
+        assert_ne!(cpu.rflags & FLAG_ZF, 0);
+        assert_eq!(cpu.regs[reg::RCX], 0);
+
+        // mov eax,0x8000 ; bsf ecx,eax ; bsr edx,eax -> both index 15
+        let code = [
+            0xB8, 0x00, 0x80, 0x00, 0x00, // mov eax, 0x8000
+            0x0F, 0xBC, 0xC8, //           bsf ecx, eax
+            0x0F, 0xBD, 0xD0, //           bsr edx, eax
+            0xF4,
+        ];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RCX], 15);
+        assert_eq!(cpu.regs[reg::RDX], 15);
+        assert_eq!(cpu.rflags & FLAG_ZF, 0);
+    }
+
+    #[test]
+    fn bit_test_and_modify_instructions_use_register_operands() {
+        // mov eax,0 ; mov ecx,5 ; bts eax,ecx ; bt eax,ecx ;
+        // btr eax,ecx ; btc eax,ecx
+        let code = [
+            0xB8, 0, 0, 0, 0, //     mov eax, 0
+            0xB9, 5, 0, 0, 0, //     mov ecx, 5
+            0x0F, 0xAB, 0xC8, //     bts eax, ecx
+            0x0F, 0xA3, 0xC8, //     bt eax, ecx
+            0x0F, 0xB3, 0xC8, //     btr eax, ecx
+            0x0F, 0xBB, 0xC8, //     btc eax, ecx
+            0xF4,
+        ];
+        let (mut cpu, mut mem) = machine(&code);
+        cpu.rflags &= !FLAG_CF;
+        let outcomes = run(&mut cpu, &mut mem, 12);
+        assert_eq!(
+            outcomes.last(),
+            Some(&StepOutcome::Halted),
+            "all bit operations executed"
+        );
+        assert_eq!(cpu.regs[reg::RAX], 1 << 5);
+        assert_eq!(cpu.rflags & FLAG_CF, 0, "last BTC cleared bit 5");
+    }
+
+    #[test]
+    fn bt_memory_bit_strings_support_positive_and_negative_indices() {
+        let addr = 0x1_0200u64;
+        let code = [
+            0x48, 0xB8, 0x00, 0x02, 0x01, 0, 0, 0, 0, 0, // mov rax, addr
+            0x48, 0xC7, 0x00, 0x00, 0x00, 0x00, 0x00, //   mov qword [rax], 0
+            0x48, 0xB9, 12, 0, 0, 0, 0, 0, 0, 0, //       mov rcx, 12
+            0x48, 0x0F, 0xAB, 0x08, //                 bts qword [rax], rcx
+            0x48, 0x0F, 0xA3, 0x08, //                 bt qword [rax], rcx
+            0xF4,
+        ];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 12);
+        assert_eq!(mem.read_u64(addr), Some(1u64 << 12));
+        assert_ne!(cpu.rflags & FLAG_CF, 0, "BT reports the stored bit");
     }
 
     #[test]

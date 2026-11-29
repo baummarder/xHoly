@@ -59,20 +59,21 @@ fn guest_uses_shr_by_cl_with_masked_count() {
         .any(|r| r.kind == StepKind::Executed && r.mnemonic.as_deref() == Some("shr")));
 }
 
-/// Unsupported shift groups remain structured CPU faults.
+/// SAR is implemented in M61-B and preserves the sign bit in a guest.
 #[test]
-fn unsupported_sar_faults_in_guest_execution() {
+fn sar_preserves_sign_in_guest_execution() {
     let code = [
-        0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1
-        0xC1, 0xF8, 0x01, // sar eax, 1 (/7 unsupported)
+        0xB8, 0x00, 0x00, 0x00, 0x80, // mov eax, 0x80000000
+        0xC1, 0xF8, 0x01, // sar eax, 1 → 0xC0000000
         0xC3,
     ];
-    let (report, _) = run(&code);
-    assert!(matches!(
-        report.stop,
-        StopReason::Fault(xholy::core::cpu::x64::CpuFault::IllegalInstruction { opcode: 0xC1, .. })
-    ));
-    assert_eq!(report.steps, 1, "faulting instruction does not retire");
+    let (report, session) = run(&code);
+    assert_eq!(report.stop, StopReason::Returned, "{:?}", report.stop);
+    assert_eq!(report.cpu.register(reg::RAX), 0xC000_0000);
+    assert!(session
+        .step_records()
+        .iter()
+        .any(|r| r.kind == StepKind::Executed && r.mnemonic.as_deref() == Some("sar")));
 }
 
 /// Trace schema v1/v2 compatibility is preserved after the CPU extension.
