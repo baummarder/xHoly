@@ -720,6 +720,87 @@ pub fn synthetic_multi_hle_guest() -> Vec<u8> {
     bytes
 }
 
+/// Successful exit marker written to `RAX` by the M49 lifecycle guest.
+pub const SYNTHETIC_LIFECYCLE_SUCCESS: u64 = 0x4D39;
+
+/// Marker the M49 lifecycle guest stores in and reads back from its
+/// allocation.
+pub const SYNTHETIC_LIFECYCLE_MARKER: u32 = 0x22;
+
+/// Entry code of the M49 lifecycle guest (RVA `0x1000`).
+///
+/// The program allocates 64 bytes, stores a marker, reads it back, compares
+/// it, calls an argument-free Xbox query, frees the allocation and exits
+/// with a defined marker. Every branch targets the explicit failure path.
+///
+/// | Offset | Encoding | Meaning |
+/// |---|---|---|
+/// | 0x00 | `B9 40 00 00 00` | `mov ecx, 64` (allocation size) |
+/// | 0x05 | `31 D2` | `xor edx, edx` (raw attributes 0) |
+/// | 0x07 | `FF 15 F3 05 00 00` | `call [0x1600]` → XMemAlloc |
+/// | 0x0D | `48 89 C3` | `mov rbx, rax` (keep guest pointer) |
+/// | 0x10 | `48 C7 03 22 00 00 00` | `mov qword [rbx], 0x22` |
+/// | 0x17 | `48 8B 0B` | `mov rcx, [rbx]` |
+/// | 0x1A | `83 F9 22` | `cmp ecx, 0x22` |
+/// | 0x1D | `75 1C` | `jne` failure |
+/// | 0x1F | `FF 15 FB 05 00 00` | `call [0x1620]` → XMemIsToolsMemAvailable |
+/// | 0x25 | `48 85 C0` | `test rax, rax` (must be FALSE = 0) |
+/// | 0x28 | `75 11` | `jne` failure |
+/// | 0x2A | `48 89 D9` | `mov rcx, rbx` (pointer to free) |
+/// | 0x2D | `31 D2` | `xor edx, edx` (attributes 0) |
+/// | 0x2F | `FF 15 DB 05 00 00` | `call [0x1610]` → XMemFree |
+/// | 0x35 | `B8 39 4D 00 00` | `mov eax, 0x4D39` (success) |
+/// | 0x3A | `C3` | `ret` (entry sentinel) |
+/// | 0x3B | `B8 00 00 00 00` | failure: `mov eax, 0` |
+/// | 0x40 | `C3` | `ret` |
+pub const SYNTHETIC_LIFECYCLE_CODE: &[u8] = &[
+    0xB9, 0x40, 0x00, 0x00, 0x00, // mov ecx, 64
+    0x31, 0xD2, // xor edx, edx
+    0xFF, 0x15, 0xF3, 0x05, 0x00, 0x00, // call [0x1600] XMemAlloc
+    0x48, 0x89, 0xC3, // mov rbx, rax
+    0x48, 0xC7, 0x03, 0x22, 0x00, 0x00, 0x00, // mov qword [rbx], 0x22
+    0x48, 0x8B, 0x0B, // mov rcx, [rbx]
+    0x83, 0xF9, 0x22, // cmp ecx, 0x22
+    0x75, 0x1C, // jne failure
+    0xFF, 0x15, 0xFB, 0x05, 0x00, 0x00, // call [0x1620] XMemIsToolsMemAvailable
+    0x48, 0x85, 0xC0, // test rax, rax
+    0x75, 0x11, // jne failure
+    0x48, 0x89, 0xD9, // mov rcx, rbx
+    0x31, 0xD2, // xor edx, edx
+    0xFF, 0x15, 0xDB, 0x05, 0x00, 0x00, // call [0x1610] XMemFree
+    0xB8, 0x39, 0x4D, 0x00, 0x00, // mov eax, 0x4D39
+    0xC3, // ret (success)
+    0xB8, 0x00, 0x00, 0x00, 0x00, // failure: mov eax, 0
+    0xC3, // ret (failure)
+];
+
+/// Build a PE32+ guest with three `xmem.dll` import descriptors:
+/// `XMemAlloc` (IAT `0x1600`), `XMemFree` (`0x1610`) and
+/// `XMemIsToolsMemAvailable` (`0x1620`). The entry code performs a full
+/// allocate → write → read → compare → query → free → exit lifecycle.
+pub fn synthetic_lifecycle_guest() -> Vec<u8> {
+    let mut bytes = synthetic_multi_hle_guest();
+    // Replace the second descriptor's VM import with XMemFree and append a
+    // third descriptor plus terminator.
+    bytes[0x920..0x929].copy_from_slice(b"xmem.dll\0");
+    bytes[0x950..0x952].copy_from_slice(&0u16.to_le_bytes());
+    bytes[0x952..0x95B].copy_from_slice(b"XMemFree\0");
+    bytes[0xA10..0xA18].copy_from_slice(&0x1550u64.to_le_bytes());
+
+    // Descriptor 3 spans 0x828..0x83C: Name at +12, FirstThunk at +16.
+    bytes[0x834..0x838].copy_from_slice(&0x1540u32.to_le_bytes()); // Name RVA
+    bytes[0x838..0x83C].copy_from_slice(&0x1620u32.to_le_bytes()); // FirstThunk
+    bytes[0x83C..0x850].fill(0); // terminating descriptor
+    bytes[0x940..0x949].copy_from_slice(b"xmem.dll\0");
+    bytes[0x970..0x972].copy_from_slice(&0u16.to_le_bytes());
+    bytes[0x972..0x98A].copy_from_slice(b"XMemIsToolsMemAvailable\0");
+    bytes[0xA20..0xA28].copy_from_slice(&0x1570u64.to_le_bytes());
+    bytes[0xA28..0xA30].fill(0); // IAT terminator
+
+    bytes[0x400..0x400 + SYNTHETIC_LIFECYCLE_CODE.len()].copy_from_slice(SYNTHETIC_LIFECYCLE_CODE);
+    bytes
+}
+
 pub fn synthetic_pe_calling(module: &str, symbol: &str) -> Vec<u8> {
     assert!(
         module.len() <= 15,
