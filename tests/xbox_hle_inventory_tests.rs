@@ -41,10 +41,11 @@ fn registry_inventory_matches_the_documented_audit() {
             function.name
         );
     }
-    assert_eq!(implemented, 0);
+    // M44: XMemIsToolsMemAvailable is the first fully implemented API.
+    assert_eq!(implemented, 1);
     assert_eq!(partial, 2);
     assert_eq!(unsupported, 2);
-    assert_eq!(unknown, 17);
+    assert_eq!(unknown, 16);
 
     // The xHoly VM namespace is separate and never enters this inventory.
     assert_eq!(
@@ -69,11 +70,14 @@ fn every_xbox_entry_dispatches_through_the_single_runtime() {
 
     for function in functions {
         let verdict = ApiVerdict::resolve(&registry, &function.module, &function.name);
-        let result: DispatchResult = runtime.dispatch(
-            &function.module,
-            &function.name,
-            &[HleValue::Unsigned(64), HleValue::Unsigned(0)],
-        );
+        // The documented zero-argument query must be called with no args;
+        // every other entry keeps the generic two-word probe.
+        let args: &[HleValue] = if function.name == "XMemIsToolsMemAvailable" {
+            &[]
+        } else {
+            &[HleValue::Unsigned(64), HleValue::Unsigned(0)]
+        };
+        let result: DispatchResult = runtime.dispatch(&function.module, &function.name, args);
         assert_eq!(result.module, function.module);
         assert_eq!(result.symbol, function.name);
         match function.state {

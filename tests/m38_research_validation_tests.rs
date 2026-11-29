@@ -36,7 +36,7 @@ fn documented_signatures_do_not_upgrade_registry_states() {
         }
         acc
     });
-    assert_eq!(counts, (0, 2, 2, 17));
+    assert_eq!(counts, (1, 2, 2, 16), "M44 adds XMemIsToolsMemAvailable");
 }
 
 #[test]

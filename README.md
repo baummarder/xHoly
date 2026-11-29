@@ -338,21 +338,21 @@ The figures below are generated from and validated against
 if this README section goes stale). Run `xholy --progress` for the same
 report on the command line.
 
-**Overall roadmap completion: 60.2%**
+**Overall roadmap completion: 61.2%**
 
-`[▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░] 60.2%`
+`[▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░] 61.2%`
 
 | Category | Weight | Completion |
 |---|---:|---:|
 | CPU & Execution | 20% | 40.0% |
-| HLE & System Runtime | 20% | 75.0% |
+| HLE & System Runtime | 20% | 80.0% |
 | GPU & Shader Translation | 20% | 50.0% |
 | Memory & Storage | 10% | 82.5% |
 | Audio & Input | 10% | 50.0% |
 | Game Compatibility & Boot | 15% | 60.0% |
 | GUI & Infrastructure | 5% | 100.0% |
 
-Last verification: 2026-11-30.
+Last verification: 2026-11-29.
 
 Calculation: each task adds `weight x credit` to its category, where credit is 0 for Planned and Blocked, 0.5 for Partially Implemented, and 1 for Implemented and Verified. Task weights total 100 within each category, so the category sum is its completion percentage. Overall completion is the category completion weighted by the category weights. Everything is derived from `progress.json` by `src/progress.rs`. This measures roadmap progress only, not game compatibility, production readiness or retail boot success.
 

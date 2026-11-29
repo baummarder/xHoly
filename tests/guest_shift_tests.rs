@@ -106,5 +106,5 @@ fn earlier_milestones_remain_intact() {
             xholy::core::hle::ImplementationState::Unknown => count.3 += 1,
         }
     }
-    assert_eq!(count, (0, 2, 2, 17));
+    assert_eq!(count, (1, 2, 2, 16), "M44 adds XMemIsToolsMemAvailable");
 }

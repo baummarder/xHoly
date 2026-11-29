@@ -214,8 +214,8 @@ impl HleRegistry {
             FunctionMeta {
                 module: "xmem.dll".into(),
                 name: "XMemIsToolsMemAvailable".into(),
-                state: ImplementationState::Unknown,
-                evidence: "no public documentation found for the Gen9 interface".into(),
+                state: ImplementationState::Implemented,
+                evidence: "docs.xbox.com/reference/system/xmem/functions/xmemistoolsmemavailable: public BOOL XMemIsToolsMemAvailable() with no parameters, TRUE only in profiling mode, supported on Xbox One family and Xbox Series consoles; xHoly has no profiling mode so FALSE is the truthful result".into(),
             },
             // --- xg_xs.dll ------------------------------------------------
             FunctionMeta {
@@ -444,7 +444,8 @@ mod tests {
     #[test]
     fn gen9_symbol_states_match_the_documented_research() {
         let r = HleRegistry::with_known_entries();
-        // Only the two xmem shims are (partially) implemented.
+        // Only the two xmem shims are partially implemented; the public
+        // tools-memory query is fully implemented (M44).
         assert_eq!(
             r.function_state("xmem.dll", "XMemAlloc"),
             ImplementationState::PartiallyImplemented
@@ -465,7 +466,6 @@ mod tests {
             "XMemMapPhysicalPagesScatter",
             "XMemTransferMemory",
             "XMemGetWorkingSetStatistics",
-            "XMemIsToolsMemAvailable",
         ] {
             assert_eq!(
                 r.function_state("xmem.dll", symbol),
@@ -473,6 +473,12 @@ mod tests {
                 "{symbol}"
             );
         }
+        // Public class-A console documentation supports a complete
+        // implementation of this argument-free boolean query.
+        assert_eq!(
+            r.function_state("xmem.dll", "XMemIsToolsMemAvailable"),
+            ImplementationState::Implemented
+        );
         for symbol in ["XGCreateTextureComputer", "XGSuggestSwizzleMode"] {
             assert_eq!(
                 r.function_state("xg_xs.dll", symbol),

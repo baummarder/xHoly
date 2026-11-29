@@ -283,6 +283,15 @@ impl HleRuntime {
             .register("xmem.dll", "XMemFree", xmem_free, SHIM_EVIDENCE, 2)
             .expect("XMemFree must be a partially implemented registry entry");
         runtime
+            .register(
+                "xmem.dll",
+                "XMemIsToolsMemAvailable",
+                xmem_is_tools_mem_available,
+                XMEM_TOOLS_EVIDENCE,
+                0,
+            )
+            .expect("XMemIsToolsMemAvailable must be an implemented registry entry");
+        runtime
     }
 
     /// Runtime with the separate xHoly VM scaffold services registered.
@@ -299,6 +308,15 @@ impl HleRuntime {
         runtime
             .register("xmem.dll", "XMemFree", xmem_free, SHIM_EVIDENCE, 2)
             .expect("XMemFree registry entry");
+        runtime
+            .register(
+                "xmem.dll",
+                "XMemIsToolsMemAvailable",
+                xmem_is_tools_mem_available,
+                XMEM_TOOLS_EVIDENCE,
+                0,
+            )
+            .expect("XMemIsToolsMemAvailable registry entry");
         let services: [(&str, &str, HleFunction, u8); 22] = [
             ("xh_vm.mem.dll", "VmQuery", vm_query, 1),
             ("xh_vm.mem.dll", "VmProtect", vm_protect, 2),
@@ -655,6 +673,27 @@ fn xmem_free(ctx: &mut HleContext, args: &[HleValue]) -> Result<HleValue, HleFau
     Ok(HleValue::Null)
 }
 
+/// `BOOL XMemIsToolsMemAvailable()` — public, console-documented query
+/// (docs.xbox.com/reference/system/xmem/functions/xmemistoolsmemavailable).
+///
+/// Returns TRUE only when tools memory has been configured in profiling
+/// mode. xHoly has no profiling mode, so FALSE is the truthful result —
+/// never a fabricated success. No arguments, no guest memory access, no
+/// unknown flags or structures involved.
+const XMEM_TOOLS_EVIDENCE: &str = "docs.xbox.com/reference/system/xmem/functions/xmemistoolsmemavailable (public, Xbox One + Series; FALSE without profiling mode)";
+
+fn xmem_is_tools_mem_available(
+    _ctx: &mut HleContext,
+    args: &[HleValue],
+) -> Result<HleValue, HleFault> {
+    if !args.is_empty() {
+        return Err(HleFault::InvalidArgument(
+            "XMemIsToolsMemAvailable() takes no arguments",
+        ));
+    }
+    Ok(HleValue::Boolean(false))
+}
+
 // --- xHoly VM services (M36) -------------------------------------------
 //
 // These functions implement xHoly-owned scaffold semantics only. They are
@@ -940,7 +979,11 @@ mod tests {
             implemented,
             vec![
                 ("xmem.dll".to_string(), "xmemalloc".to_string()),
-                ("xmem.dll".to_string(), "xmemfree".to_string())
+                ("xmem.dll".to_string(), "xmemfree".to_string()),
+                (
+                    "xmem.dll".to_string(),
+                    "xmemistoolsmemavailable".to_string()
+                )
             ]
         );
         for (module, symbol) in &implemented {

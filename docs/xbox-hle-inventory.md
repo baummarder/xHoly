@@ -69,7 +69,7 @@ Tally: **0 Implemented, 1 PartiallyImplemented, 5 Unsupported, 1 Unknown**.
 | 11 | `xmem.dll!XMemMapPhysicalPagesScatter` | Unknown | (b)/(d) | Name listed; no signature |
 | 12 | `xmem.dll!XMemTransferMemory` | Unknown | (d) | No public documentation |
 | 13 | `xmem.dll!XMemGetWorkingSetStatistics` | Unknown | (b)/(d) | "in-use footprint query"; no signature or struct layout |
-| 14 | `xmem.dll!XMemIsToolsMemAvailable` | Unknown | (d) | No public documentation |
+| 14 | `xmem.dll!XMemIsToolsMemAvailable` | **Implemented** | **(a)** | Public docs.xbox.com page (Xbox One + Series): `BOOL XMemIsToolsMemAvailable()`, TRUE only in profiling mode; xHoly has no profiling mode → truthful FALSE (M44) |
 | 15 | `xg_xs.dll!XGCreateTextureComputer` | Unknown | (d) | Exact symbol undocumented; samples use `XGCreateTexture2DComputer` |
 | 16 | `xg_xs.dll!XGSuggestSwizzleMode` | Unknown | (d) | Samples use `XGComputeOptimalSwizzleMode`; sources disagree |
 | 17 | `d3d12_xs.dll!D3D12XboxCreateDevice` | Unknown | (d) | Signature only in restricted `d3d12_xs.h` |
@@ -78,9 +78,11 @@ Tally: **0 Implemented, 1 PartiallyImplemented, 5 Unsupported, 1 Unknown**.
 | 20 | `d3d12_xs.dll!D3D12CreateDevice` | Unsupported | (a)/(d) | PC name public; no guest device shim |
 | 21 | `gameinput.dll!GameInputCreate` | Unsupported | (a)/(d) | Ordinal #1 known; no signature/vtable/struct layout in repo |
 
-Tally: **0 Implemented, 2 PartiallyImplemented, 2 Unsupported, 17 Unknown**.
-Corroborated by `tests/hle_expansion_tests.rs::registry_status_is_honest`
-and `progress.json` (`hle-vm-services` notes).
+Tally (after M44): **1 Implemented, 2 PartiallyImplemented, 2 Unsupported,
+16 Unknown**. The first fully implemented Xbox API is
+`XMemIsToolsMemAvailable` (class-A public console documentation). Corroborated
+by `tests/guest_xbox_api_tests.rs::registry_tally_reflects_one_implemented_xbox_api`
+and `tests/xbox_hle_inventory_tests.rs`.
 
 ## 4. Per-API implementation assessment
 
@@ -150,7 +152,7 @@ entries keep their current states.
 
 ## 5. Boundary: xHoly VM services are not Xbox HLE
 
-`HleRegistry::with_xh_vm_entries()` defines 4 modules / 17 functions under
+`HleRegistry::with_xh_vm_entries()` defines 5 modules / 22 functions under
 `xh_vm.*`. Every evidence string states "NOT an Xbox API". They are fully
 implemented and tested, but they are excluded from the Xbox compatibility
 inventory and from the HLE compatibility percentage. The registry helper
