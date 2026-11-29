@@ -26,6 +26,7 @@
 //! | Carry ALU (M43) | `ADC` (`83/81 /2`, `11`, `13`), `SBB` (`83/81 /3`, `19`, `1B`); 32/64-bit, all six arithmetic flags |
 //! | Compare | `TEST r/m, r` (`85`) |
 //! | M48 integer | `NOT` (`F7 /2`), `NEG` (`F7 /3`), `IMUL` (`6B /r ib`, `69 /r id`, `0F AF /r`), `CMOVcc` (`0F 40..4F /r`), `XCHG r/m, r` (`87 /r`), `CBW/CWDE/CDQE` (`98`), `CWD/CDQ/CQO` (`99`) |
+//! | M49 integer | `MOVSXD` (`63 /r`), `TEST EAX/RAX, imm32` (`A9`), `BSWAP r32/r64` (`0F C8..CF`) |
 //! | Shifts (M42) | `SHL r/m, imm8` (`C1 /4`), `SHR r/m, imm8` (`C1 /5`), by 1 (`D1 /4,/5`) and by CL (`D3 /4,/5`); 32/64-bit, Intel count masking |
 //! | Branches | `JMP rel8/rel32` (`EB`, `E9`), `Jcc rel8/rel32` (`70..7F`, `0F 80..8F`), `JRCXZ` (`E3`), `LOOP/LOOPE/LOOPNE` (`E2/E1/E0`), `CALL rel32` (`E8`), `CALL r/m64` (`FF /2`) |
 //! | Stack | `PUSH r64` (`50+r`), `POP r64` (`58+r`), `RET` (`C3`) |
@@ -1029,7 +1030,7 @@ impl X64Cpu {
                     Err(flow) => return flow,
                 };
                 match self.condition(opcode & 0xF) {
-                    None => illegal(start, opcode, "parity flag is not modelled"),
+                    None => illegal(start, opcode, "unsupported Jcc condition code"),
                     Some(true) => Flow::Jump(cur.rip.wrapping_add(rel as i8 as u64)),
                     Some(false) => Flow::Next,
                 }
@@ -1134,6 +1135,16 @@ impl X64Cpu {
                         }
                         Flow::Next
                     }
+                    // BSWAP r32/r64 — byte order reversal, no flags (M49.4).
+                    0xC8..=0xCF => {
+                        let index = (second - 0xC8) as usize + if rex & 0x1 != 0 { 8 } else { 0 };
+                        self.regs[index] = if width == 8 {
+                            self.regs[index].swap_bytes()
+                        } else {
+                            (self.regs[index] as u32).swap_bytes() as u64
+                        };
+                        Flow::Next
+                    }
                     // IMUL r, r/m — two-operand signed multiply (M48.1).
                     0xAF => {
                         let (reg_field, target) = match self.decode_target(mem, cur, rex) {
@@ -1150,6 +1161,39 @@ impl X64Cpu {
                     }
                     _ => illegal(start, second, "unsupported two-byte opcode"),
                 }
+            }
+            // MOVSXD r64, r/m32 — sign-extend a 32-bit source (M49.4).
+            // Without REX.W the destination is 32-bit and the sign
+            // extension is truncated, matching the architectural rule.
+            0x63 => {
+                let (reg_field, target) = match self.decode_target(mem, cur, rex) {
+                    Ok(v) => v,
+                    Err(flow) => return flow,
+                };
+                let source = match self.read_target(mem, target, cur.rip, start, 4) {
+                    Ok(v) => v,
+                    Err(fault) => return Flow::Fault(fault),
+                };
+                let extended = (source as u32 as i32 as i64) as u64;
+                self.regs[reg_field as usize] = if width == 8 {
+                    extended
+                } else {
+                    extended & u32::MAX as u64
+                };
+                Flow::Next
+            }
+            // TEST EAX/RAX, imm32 — accumulator-implied, no ModRM byte.
+            // The byte form A8 (TEST AL, imm8) is deliberately unsupported:
+            // this CPU has no byte-width ALU and must not guess its flags.
+            0xA9 => {
+                let lhs = self.regs[reg::RAX];
+                let immediate = match fetch_u32(mem, cur) {
+                    Ok(v) => v as i32 as i64 as u64,
+                    Err(flow) => return flow,
+                };
+                // Index 4 (AND) defines exactly the flags TEST defines.
+                let _ = self.alu(4, lhs, immediate, width);
+                Flow::Next
             }
             // XCHG r/m, r — exchange with no flag changes (M48.1).
             0x87 => {
@@ -1242,9 +1286,11 @@ impl X64Cpu {
             0x98 => {
                 let rax = self.regs[reg::RAX];
                 self.regs[reg::RAX] = if width == 8 {
+                    // CDQE: sign-extend EAX (bits 31..0) into RAX.
                     (rax as u32 as i32 as i64) as u64
                 } else {
-                    (rax as u8 as i8 as i64) as u64 & u32::MAX as u64
+                    // CWDE: sign-extend AX (bits 15..0), NOT AL, into EAX.
+                    (rax as u16 as i16 as i32 as u64) & u32::MAX as u64
                 };
                 Flow::Next
             }
@@ -2661,17 +2707,71 @@ mod tests {
 
     #[test]
     fn sign_extension_instructions_use_the_documented_widths() {
-        // mov eax,0x80 (AL=0x80) ; cbw/cwde -> eax = 0xFFFFFF80
+        // CWDE sign-extends AX, not AL: AX=0x0080 -> EAX=0x00000080.
         let c1 = [0xB8, 0x80, 0, 0, 0, 0x98];
         let (mut cpu, mut mem) = machine(&c1);
         run(&mut cpu, &mut mem, 4);
-        assert_eq!(cpu.regs[reg::RAX], 0xFFFF_FF80);
+        assert_eq!(cpu.regs[reg::RAX], 0x80);
 
-        // mov eax,0x80000000 ; cdq -> edx = 0xFFFFFFFF
-        let c2 = [0xB8, 0, 0, 0, 0x80, 0x99];
+        // AX=0x8000 has bit 15 set -> EAX=0xFFFF8000.
+        let c2 = [0xB8, 0x00, 0x80, 0, 0, 0x98];
         let (mut cpu, mut mem) = machine(&c2);
         run(&mut cpu, &mut mem, 4);
+        assert_eq!(cpu.regs[reg::RAX], 0xFFFF_8000);
+
+        // CDQE: EAX=0x80000000 -> RAX=0xFFFFFFFF80000000.
+        let c3 = [0xB8, 0, 0, 0, 0x80, 0x48, 0x98];
+        let (mut cpu, mut mem) = machine(&c3);
+        run(&mut cpu, &mut mem, 4);
+        assert_eq!(cpu.regs[reg::RAX], 0xFFFF_FFFF_8000_0000);
+
+        // CDQ: EAX bit 31 -> EDX.
+        let c4 = [0xB8, 0, 0, 0, 0x80, 0x99];
+        let (mut cpu, mut mem) = machine(&c4);
+        run(&mut cpu, &mut mem, 4);
         assert_eq!(cpu.regs[reg::RDX], u32::MAX as u64);
+    }
+
+    // --- M49.4: additional compiler-relevant integer instructions -------
+
+    #[test]
+    fn movsxd_sign_extends_a_32_bit_source() {
+        // mov eax, 0x80000000 ; movsxd rcx, eax
+        let code = [0xB8, 0, 0, 0, 0x80, 0x48, 0x63, 0xC8];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 5);
+        assert_eq!(cpu.regs[reg::RCX], 0xFFFF_FFFF_8000_0000);
+        assert_eq!(cpu.rflags, FLAG_RESERVED, "MOVSXD must not touch flags");
+    }
+
+    #[test]
+    fn test_immediate_sets_flags_without_writing_the_destination() {
+        // mov eax, 0xFF ; test eax, 0x0F (A9 0F 00 00 00)
+        let code = [0xB8, 0xFF, 0, 0, 0, 0xA9, 0x0F, 0, 0, 0];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 5);
+        assert_eq!(cpu.regs[reg::RAX], 0xFF, "TEST must not write its operand");
+        assert_eq!(cpu.rflags & FLAG_ZF, 0, "0xFF & 0x0F = 0x0F != 0");
+        // PF is even parity of the low result byte 0x0F (4 bits -> even).
+        assert_ne!(cpu.rflags & FLAG_PF, 0);
+    }
+
+    #[test]
+    fn bswap_reverses_bytes_in_both_widths() {
+        // mov rax, 0x1122334455667788 ; bswap rax
+        let c1 = [
+            0x48, 0xB8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x48, 0x0F, 0xC8,
+        ];
+        let (mut cpu, mut mem) = machine(&c1);
+        run(&mut cpu, &mut mem, 5);
+        assert_eq!(cpu.regs[reg::RAX], 0x8877_6655_4433_2211);
+
+        // mov eax, 0x11223344 ; bswap eax (zero-extends to 64 bits)
+        let c2 = [0xB8, 0x44, 0x33, 0x22, 0x11, 0x0F, 0xC8];
+        let (mut cpu, mut mem) = machine(&c2);
+        run(&mut cpu, &mut mem, 5);
+        assert_eq!(cpu.regs[reg::RAX], 0x4433_2211);
+        assert_eq!(cpu.rflags, FLAG_RESERVED, "BSWAP must not touch flags");
     }
 
     #[test]
