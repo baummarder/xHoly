@@ -160,7 +160,7 @@ is consulted.
   RIP-relative operands ignore segment overrides. Without a prefix the
   address is unchanged.
 
-**Tests:** 5 CPU unit tests and `tests/m61_environment_tests.rs` (success
+**Tests:** 4 CPU unit tests and `tests/m61_environment_tests.rs` (success
 marker `0x4D65`, wrong-leaf failure path).
 
 ## 8. Shared architecture and helpers
