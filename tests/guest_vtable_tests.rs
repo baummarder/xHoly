@@ -214,7 +214,7 @@ fn earlier_milestones_remain_intact() {
     assert_eq!(boot.rax, 0x4D33);
     let xbox = xholy::core::hle::HleRegistry::with_known_entries();
     assert_eq!(xbox.modules.len(), 7);
-    assert_eq!(xbox.functions.len(), 22);
+    assert_eq!(xbox.functions.len(), 24);
     assert_eq!(
         xbox.function_state("gameinput.dll", "GameInputCreate"),
         xholy::core::hle::ImplementationState::Unsupported

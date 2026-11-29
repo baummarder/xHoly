@@ -11,7 +11,7 @@ use xholy::core::hle::{HleRegistry, ImplementationState};
 fn documented_signatures_do_not_upgrade_registry_states() {
     let registry = HleRegistry::with_known_entries();
     assert_eq!(registry.modules.len(), 7);
-    assert_eq!(registry.functions.len(), 22);
+    assert_eq!(registry.functions.len(), 24);
     // GameInputCreate's factory is publicly documented (class A), but the
     // vtable/layout gap keeps the Xbox API unsupported.
     assert_eq!(
@@ -36,7 +36,7 @@ fn documented_signatures_do_not_upgrade_registry_states() {
         }
         acc
     });
-    assert_eq!(counts, (2, 2, 2, 16), "M45 adds XMemGetTitleHeap");
+    assert_eq!(counts, (2, 4, 2, 16), "M46 adds two Win32 heap queries");
 }
 
 #[test]

@@ -13,9 +13,9 @@ x86-64 pipeline and reimplements console software interfaces on the host.
 
 > **Honest status:** xHoly executes synthetic PE32+ guests end-to-end
 > (loader → memory → CPU → HLE → trace). **No retail Xbox title has been
-> confirmed to boot or run.** The Xbox HLE registry contains **22 entries,
+> confirmed to boot or run.** The Xbox HLE registry contains **24 entries,
 > two fully implemented** (`XMemIsToolsMemAvailable`, `XMemGetTitleHeap` —
-> both publicly documented, argument-free console queries); two XMem
+> both publicly documented, argument-free console queries); four XMem
 > functions are partially implemented. xHoly VM services are real but are
 > **not Xbox APIs**.
 
@@ -78,7 +78,7 @@ The complete Xbox API evidence audit lives in
 | PE32+ loading | Parse, validate, map, relocate and resolve imports for synthetic fixtures |
 | Guest CPU | Small, explicitly bounded x86-64 interpreter subset |
 | Guest execution | Full chain: loader → memory → stack → CPU → HLE → guest result → trace |
-| Xbox HLE | 7 modules / 22 entries: **2 Implemented**, 2 PartiallyImplemented, 2 Unsupported, 16 Unknown |
+| Xbox HLE | 7 modules / 24 entries: **2 Implemented**, 4 PartiallyImplemented, 2 Unsupported, 16 Unknown |
 | xHoly VM services | 5 modules / 22 functions, fully implemented, explicitly **not Xbox APIs** |
 | Trace | Schema v2 JSON, v1 import compatible; CLI and GUI share the same data |
 | Retail compatibility | **None confirmed** — no retail title boot |
@@ -117,7 +117,7 @@ flowchart TD
     CPU --> ABI["Microsoft x64 Guest ABI<br/>pipeline/abi.rs"]
     ABI --> RES["HLE resolver<br/>hle/resolve.rs"]
     RES --> DISP["HLE dispatcher<br/>hle/runtime.rs"]
-    DISP --> XBOX["Xbox HLE<br/>7 modules / 22 entries<br/>2 fully implemented"]
+    DISP --> XBOX["Xbox HLE<br/>7 modules / 24 entries<br/>2 fully implemented"]
     DISP --> VM["xHoly VM services<br/>xh_vm.* — NOT Xbox APIs"]
     MEM --> XMEM["GuestHeap<br/>hle/xmem.rs"]
     VM --> XMEM
@@ -157,12 +157,12 @@ services (scaffold) is deliberate and enforced in code, tests and docs.
 | `xam.xex` | Unknown | Only Xbox 360 Xenia ordinals; excluded by ADR 0001 |
 | `xgameruntime.dll` | Unsupported | No implementation; no public signature in repo |
 | `d3d12_xs.dll` | Unsupported | No guest device shim or draw translation |
-| `xmem.dll` | PartiallyImplemented | `XMemAlloc`/`XMemFree` partial (attributes not decoded); two argument-free queries fully implemented |
+| `xmem.dll` | PartiallyImplemented | `XMemAlloc`/`XMemFree` and two Win32 heap queries partial; two argument-free queries fully implemented |
 | `xg_xs.dll` | Unsupported | Exact imports differ from MIT samples |
 | `gameinput.dll` | Unsupported | Ordinal claim only; no signature/vtable |
 | `msvcp140.dll` | Unsupported | Host CRT, not an Xbox API |
 
-Function tally: **2 Implemented, 2 PartiallyImplemented, 2 Unsupported,
+Function tally: **2 Implemented, 4 PartiallyImplemented, 2 Unsupported,
 16 Unknown**. Full per-API evidence and the "cannot implement without
 inventing semantics" list are in
 [`docs/xbox-hle-inventory.md`](docs/xbox-hle-inventory.md). No compatibility

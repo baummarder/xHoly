@@ -21,7 +21,7 @@ fn xbox_runtime() -> HleRuntime {
 fn registry_inventory_matches_the_documented_audit() {
     let registry = HleRegistry::with_known_entries();
     assert_eq!(registry.modules.len(), 7);
-    assert_eq!(registry.functions.len(), 22);
+    assert_eq!(registry.functions.len(), 24);
 
     let mut implemented = 0;
     let mut partial = 0;
@@ -41,10 +41,10 @@ fn registry_inventory_matches_the_documented_audit() {
             function.name
         );
     }
-    // M44/M45: two argument-free, publicly documented queries are
-    // fully implemented; the other entries keep their honest states.
+    // M44/M45: two argument-free queries are fully implemented. M46 adds
+    // two publicly documented failure-path Win32 heap queries as partial.
     assert_eq!(implemented, 2);
-    assert_eq!(partial, 2);
+    assert_eq!(partial, 4);
     assert_eq!(unsupported, 2);
     assert_eq!(unknown, 16);
 
@@ -61,25 +61,30 @@ fn registry_inventory_matches_the_documented_audit() {
     }
 }
 
-/// All 22 entries are dispatched centrally; no entry returns a fake value.
+/// All 24 entries are dispatched centrally; no entry returns a fake value.
 #[test]
 fn every_xbox_entry_dispatches_through_the_single_runtime() {
     let registry = HleRegistry::with_known_entries();
     let mut runtime = xbox_runtime();
     let functions = registry.functions.clone();
-    assert_eq!(functions.len(), 22);
+    assert_eq!(functions.len(), 24);
 
+    let no_args: [HleValue; 0] = [];
+    let two_args = [HleValue::Unsigned(64), HleValue::Unsigned(0)];
+    let four_args = [
+        HleValue::Unsigned(64),
+        HleValue::Unsigned(0),
+        HleValue::Unsigned(8),
+        HleValue::Unsigned(0),
+    ];
     for function in functions {
         let verdict = ApiVerdict::resolve(&registry, &function.module, &function.name);
-        // The documented zero-argument queries must be called with no args;
-        // every other entry keeps the generic two-word probe.
-        let args: &[HleValue] = if matches!(
-            function.name.as_str(),
-            "XMemIsToolsMemAvailable" | "XMemGetTitleHeap"
-        ) {
-            &[]
-        } else {
-            &[HleValue::Unsigned(64), HleValue::Unsigned(0)]
+        // Use each API's declared arity: 0 for the queries, 4 for the
+        // Win32 heap-name call, 2 for everything else.
+        let args: &[HleValue] = match function.name.as_str() {
+            "XMemIsToolsMemAvailable" | "XMemGetTitleHeap" => &no_args,
+            "XMemGetWin32HeapName" => &four_args,
+            _ => &two_args,
         };
         let result: DispatchResult = runtime.dispatch(&function.module, &function.name, args);
         assert_eq!(result.module, function.module);
@@ -96,7 +101,8 @@ fn every_xbox_entry_dispatches_through_the_single_runtime() {
                 assert_eq!(verdict.state, ImplementationState::Unsupported);
             }
             ImplementationState::PartiallyImplemented => {
-                // Only the two registered xmem shims may complete.
+                // Registered xmem shims may complete or fail with a typed
+                // argument fault; they never fabricate a success.
                 assert!(matches!(
                     result.status,
                     DispatchStatus::Completed | DispatchStatus::Failed
@@ -114,7 +120,7 @@ fn every_xbox_entry_dispatches_through_the_single_runtime() {
     let stats = runtime.stats();
     assert_eq!(
         stats.completed + stats.unsupported + stats.unknown + stats.failed,
-        22
+        24
     );
     assert!(runtime.dispatch_trace().len() <= 128);
 }

@@ -179,7 +179,7 @@ fn guest_calls_title_heap_query_through_iat_and_sees_null() {
 fn registry_tally_reflects_two_implemented_xbox_apis() {
     let registry = HleRegistry::with_known_entries();
     assert_eq!(registry.modules.len(), 7);
-    assert_eq!(registry.functions.len(), 22);
+    assert_eq!(registry.functions.len(), 24);
     let mut count = (0, 0, 0, 0);
     for function in &registry.functions {
         match function.state {
@@ -189,7 +189,7 @@ fn registry_tally_reflects_two_implemented_xbox_apis() {
             ImplementationState::Unknown => count.3 += 1,
         }
     }
-    assert_eq!(count, (2, 2, 2, 16), "M45 adds XMemGetTitleHeap");
+    assert_eq!(count, (2, 4, 2, 16), "M46 adds two Win32 heap queries");
     // Everything else stays honest: GameInput / D3D12-XS unchanged.
     assert_eq!(
         registry.function_state("xmem.dll", "XMemIsToolsMemAvailable"),

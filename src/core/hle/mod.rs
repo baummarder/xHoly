@@ -223,6 +223,18 @@ impl HleRegistry {
                 state: ImplementationState::Implemented,
                 evidence: "docs.xbox.com/reference/system/xmem/functions/xmemgettitleheap: public PVOID XMemGetTitleHeap() with no parameters, NULL when no title heap was allocated from the title partition, supported on Xbox One family and Xbox Series consoles; xHoly has no Xbox title partition or HeapAlloc-backed title heap (its GuestHeap is xHoly-owned infrastructure), so NULL is the truthful result".into(),
             },
+            FunctionMeta {
+                module: "xmem.dll".into(),
+                name: "XMemGetWin32HeapStatistics".into(),
+                state: ImplementationState::PartiallyImplemented,
+                evidence: "docs.xbox.com/reference/system/xmem/functions/xmemgetwin32heapstatistics and structs/win32_heap_statistics: public BOOL(HANDLE, PWIN32_HEAP_STATISTICS) with a fully public result layout, Xbox One + Series; xHoly has no Xbox Win32 heap objects so the documented FALSE path is truthful, but populating real statistics is not implemented".into(),
+            },
+            FunctionMeta {
+                module: "xmem.dll".into(),
+                name: "XMemGetWin32HeapName".into(),
+                state: ImplementationState::PartiallyImplemented,
+                evidence: "docs.xbox.com/reference/system/xmem/functions/xmemgetwin32heapname: public BOOL(HANDLE, PSTR, SIZE_T, PSIZE_T), Xbox One + Series; xHoly has no Xbox Win32 heap objects so FALSE is truthful, but names and GetLastError extended errors are not implemented".into(),
+            },
             // --- xg_xs.dll ------------------------------------------------
             FunctionMeta {
                 module: "xg_xs.dll".into(),
@@ -450,16 +462,21 @@ mod tests {
     #[test]
     fn gen9_symbol_states_match_the_documented_research() {
         let r = HleRegistry::with_known_entries();
-        // Only the two xmem shims are partially implemented; the two public
-        // argument-free queries are fully implemented (M44, M45).
-        assert_eq!(
-            r.function_state("xmem.dll", "XMemAlloc"),
-            ImplementationState::PartiallyImplemented
-        );
-        assert_eq!(
-            r.function_state("xmem.dll", "XMemFree"),
-            ImplementationState::PartiallyImplemented
-        );
+        // Four xmem entries are partially implemented: the alloc/free shims
+        // plus the two documented failure-path Win32 heap queries (M46). The
+        // two argument-free queries are fully implemented (M44, M45).
+        for symbol in [
+            "XMemAlloc",
+            "XMemFree",
+            "XMemGetWin32HeapStatistics",
+            "XMemGetWin32HeapName",
+        ] {
+            assert_eq!(
+                r.function_state("xmem.dll", symbol),
+                ImplementationState::PartiallyImplemented,
+                "{symbol}"
+            );
+        }
         // Everything else in the three investigated modules is Unknown:
         // no reliable public interface documentation was found.
         for symbol in [

@@ -52,7 +52,7 @@ Documentation classes used below:
 
 Tally: **0 Implemented, 1 PartiallyImplemented, 5 Unsupported, 1 Unknown**.
 
-## 3. Function inventory (22 entries)
+## 3. Function inventory (24 entries)
 
 | # | Module!symbol | State | Class | Evidence / missing artefact |
 |---:|---|---|---|---|
@@ -63,34 +63,35 @@ Tally: **0 Implemented, 1 PartiallyImplemented, 5 Unsupported, 1 Unknown**.
 | 5 | `xmem.dll!XMemAllocDefault` | Unknown | (d) | Public callback shape; hook/default-heap semantics NDA |
 | 6 | `xmem.dll!XMemFreeDefault` | Unknown | (d) | Public callback shape; attributes/hook semantics NDA |
 | 7 | `xmem.dll!XMemVirtualAlloc` | Unknown | (b)/(d) | Contract described publicly; no parameter list or flag values |
-| 8 | `xmem.dll!XMemAllocatePhysicalPages` | Unknown | (b)/(d) | 64 KiB page semantics described; no signature |
-| 9 | `xmem.dll!XMemFreePhysicalPages` | Unknown | (b)/(d) | Role described; no signature |
-| 10 | `xmem.dll!XMemMapPhysicalPages` | Unknown | (b)/(d) | Mapping semantics described; no signature |
-| 11 | `xmem.dll!XMemMapPhysicalPagesScatter` | Unknown | (b)/(d) | Name listed; no signature |
+| 8 | `xmem.dll!XMemAllocatePhysicalPages` | Unknown | (b)/(d) | 64 KiB semantics public; allocating function NDA, no signed signature |
+| 9 | `xmem.dll!XMemFreePhysicalPages` | Unknown | (a)/(d) | Public `BOOL(ULONG_PTR, PULONG_PTR)`; no guest MMU/PFN state |
+| 10 | `xmem.dll!XMemMapPhysicalPages` | Unknown | (a)/(d) | Public `PVOID(PVOID, ULONG_PTR, PULONG_PTR)`; no reservations/MMU |
+| 11 | `xmem.dll!XMemMapPhysicalPagesScatter` | Unknown | (a)/(d) | Public `BOOL(PVOID*, ULONG_PTR, PULONG_PTR)`; no MMU |
 | 12 | `xmem.dll!XMemTransferMemory` | Unknown | (d) | No public documentation |
-| 13 | `xmem.dll!XMemGetWorkingSetStatistics` | Unknown | (b)/(d) | Public signature now known; `XMEM_WORKING_SET_STATISTICS` layout/values inaccessible |
+| 13 | `xmem.dll!XMemGetWorkingSetStatistics` | Unknown | (a)/(d) | Public signature + flag names; `XMEM_WORKING_SET_STATISTICS` layout/values inaccessible |
 | 14 | `xmem.dll!XMemIsToolsMemAvailable` | **Implemented** | **(a)** | Public docs.xbox.com page (Xbox One + Series): `BOOL XMemIsToolsMemAvailable()`, TRUE only in profiling mode; xHoly has no profiling mode → truthful FALSE (M44) |
 | 15 | `xmem.dll!XMemGetTitleHeap` | **Implemented** | **(a)** | Public docs.xbox.com page (Xbox One + Series): `PVOID XMemGetTitleHeap()`, NULL when no title heap was allocated from the title partition; xHoly has no Xbox title partition → truthful NULL (M45) |
-| 16 | `xg_xs.dll!XGCreateTextureComputer` | Unknown | (d) | Exact symbol undocumented; samples use `XGCreateTexture2DComputer` |
-| 17 | `xg_xs.dll!XGSuggestSwizzleMode` | Unknown | (d) | Samples use `XGComputeOptimalSwizzleMode`; sources disagree |
-| 18 | `d3d12_xs.dll!D3D12XboxCreateDevice` | Unknown | (d) | Signature only in restricted `d3d12_xs.h` |
-| 19 | `d3d12_xs.dll!D3D12ConfigureVirtualMemoryX` | Unknown | (d) | No public documentation |
-| 20 | `d3d12_xs.dll!D3D12SerializeVersionedRootSignature` | Unknown | (a)/(c) | PC API public; Xbox export equivalence unverified |
-| 21 | `d3d12_xs.dll!D3D12CreateDevice` | Unsupported | (a)/(d) | PC name public; no guest device shim |
-| 22 | `gameinput.dll!GameInputCreate` | Unsupported | (a)/(d) | Ordinal #1 known; no signature/vtable/struct layout in repo |
+| 16 | `xmem.dll!XMemGetWin32HeapStatistics` | PartiallyImplemented | (a)/(d) | Public `BOOL(HANDLE, PWIN32_HEAP_STATISTICS)` + public `WIN32_HEAP_STATISTICS`; xHoly has no Win32 heaps → truthful FALSE, success path not implemented (M46) |
+| 17 | `xmem.dll!XMemGetWin32HeapName` | PartiallyImplemented | (a)/(d) | Public `BOOL(HANDLE, PSTR, SIZE_T, PSIZE_T)` (Xbox One + Series); no heap names/GetLastError → truthful FALSE (M46) |
+| 18 | `xg_xs.dll!XGCreateTextureComputer` | Unknown | (d) | Exact symbol undocumented; samples use `XGCreateTexture2DComputer` |
+| 19 | `xg_xs.dll!XGSuggestSwizzleMode` | Unknown | (d) | Samples use `XGComputeOptimalSwizzleMode`; sources disagree |
+| 20 | `d3d12_xs.dll!D3D12XboxCreateDevice` | Unknown | (d) | Signature only in restricted `d3d12_xs.h` |
+| 21 | `d3d12_xs.dll!D3D12ConfigureVirtualMemoryX` | Unknown | (d) | No public documentation |
+| 22 | `d3d12_xs.dll!D3D12SerializeVersionedRootSignature` | Unknown | (a)/(c) | PC API public; Xbox export equivalence unverified |
+| 23 | `d3d12_xs.dll!D3D12CreateDevice` | Unsupported | (a)/(d) | PC name public; no guest device shim |
+| 24 | `gameinput.dll!GameInputCreate` | Unsupported | (a)/(d) | Ordinal #1 known; no signature/vtable/struct layout in repo |
 
-Tally (after M45): **2 Implemented, 2 PartiallyImplemented, 2 Unsupported,
+Tally (after M46): **2 Implemented, 4 PartiallyImplemented, 2 Unsupported,
 16 Unknown**. The fully implemented APIs are `XMemIsToolsMemAvailable` (M44)
-and `XMemGetTitleHeap` (M45), both from class-A public console documentation
-with no NDA structures. Corroborated by
-`tests/guest_xbox_api_tests.rs::registry_tally_reflects_two_implemented_xbox_apis`
-and `tests/xbox_hle_inventory_tests.rs`.
+and `XMemGetTitleHeap` (M45). M46 added two class-A failure-path queries as
+partial — no fake successes, no metric change. Corroborated by
+`tests/m46_memory_hle_tests.rs` and `tests/xbox_hle_inventory_tests.rs`.
 
 ## 4. Per-API implementation assessment
 
 ### 4.1 Memory (M37.2)
 
-`XMemAlloc` and `XMemFree` are the only Xbox functions with a real host
+`XMemAlloc` and `XMemFree` are the two Xbox functions with a real guest-heap
 implementation. The **two arguments are interpreted strictly from the
 evidenced call shape**: `(size, attributes)` and `(pointer, attributes)`.
 The attribute word is recorded verbatim in `GuestHeap::Allocation` and is
@@ -108,7 +109,10 @@ publicly documented.
 The other 9 `xmem.dll` entries have role-only, shape-only or no public
 evidence. Implementing them would require inventing parameter lists, flag
 values, hook semantics or structure layouts. They stay `Unknown`. The two
-argument-free queries documented in M44/M45 are the only exceptions.
+argument-free queries documented in M44/M45 and the two Win32 heap queries
+documented in M46 are the only exceptions: the latter return the documented
+FALSE path because xHoly has no Xbox Win32 heaps, while their success paths
+remain unimplemented. See `docs/research/m46-memory-hle-audit.md`.
 
 ### 4.2 KernelX (M37.3)
 

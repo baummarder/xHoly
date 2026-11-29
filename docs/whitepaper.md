@@ -95,13 +95,14 @@ and documented which ones could be implemented without inventing
 signatures, flags, layouts or return conventions. At that time none could:
 the tally was 0 Implemented, 2 PartiallyImplemented, 2 Unsupported and
 17 Unknown. M44 and M45 later added two argument-free, class-A documented
-queries (`XMemIsToolsMemAvailable`, `XMemGetTitleHeap`); the current tally
-is 22 entries with 2 Implemented, 2 PartiallyImplemented, 2 Unsupported
+queries (`XMemIsToolsMemAvailable`, `XMemGetTitleHeap`); M46 added two
+class-A Win32 heap queries as partial failure-path shims. The current tally
+is 24 entries with 2 Implemented, 4 PartiallyImplemented, 2 Unsupported
 and 16 Unknown. All entries are dispatched through the single
 resolver/dispatcher with no fabricated return value. xHoly VM services
 remain outside the Xbox compatibility rating. See
-[xbox-hle-inventory.md](xbox-hle-inventory.md), [milestone-44.md](milestone-44.md)
-and [milestone-45.md](milestone-45.md).
+[xbox-hle-inventory.md](xbox-hle-inventory.md), [milestone-45.md](milestone-45.md)
+and [milestone-46.md](milestone-46.md).
 
 ## 4. GPU translation
 

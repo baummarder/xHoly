@@ -87,8 +87,8 @@ M38 changed **no** registry state.
 When new evidence arrives, update the per-API research doc and this table
 first; change the registry state only in a separate implementation commit
 with tests. `tests/xbox_hle_inventory_tests.rs::registry_inventory_matches_the_documented_audit`
-must keep passing with the **current** tally. After M45 that is 7 modules /
-22 entries with 2 Implemented, 2 PartiallyImplemented, 2 Unsupported and
+must keep passing with the **current** tally. After M46 that is 7 modules /
+24 entries with 2 Implemented, 4 PartiallyImplemented, 2 Unsupported and
 16 Unknown. Historical tallies in older milestone documents are snapshots,
 not current contracts.
 

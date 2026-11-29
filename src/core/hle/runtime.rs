@@ -301,6 +301,24 @@ impl HleRuntime {
             )
             .expect("XMemGetTitleHeap must be an implemented registry entry");
         runtime
+            .register(
+                "xmem.dll",
+                "XMemGetWin32HeapStatistics",
+                xmem_get_win32_heap_statistics,
+                XMEM_WIN32_HEAP_STATS_EVIDENCE,
+                2,
+            )
+            .expect("XMemGetWin32HeapStatistics must be a registered partial entry");
+        runtime
+            .register(
+                "xmem.dll",
+                "XMemGetWin32HeapName",
+                xmem_get_win32_heap_name,
+                XMEM_WIN32_HEAP_NAME_EVIDENCE,
+                4,
+            )
+            .expect("XMemGetWin32HeapName must be a registered partial entry");
+        runtime
     }
 
     /// Runtime with the separate xHoly VM scaffold services registered.
@@ -335,6 +353,24 @@ impl HleRuntime {
                 0,
             )
             .expect("XMemGetTitleHeap registry entry");
+        runtime
+            .register(
+                "xmem.dll",
+                "XMemGetWin32HeapStatistics",
+                xmem_get_win32_heap_statistics,
+                XMEM_WIN32_HEAP_STATS_EVIDENCE,
+                2,
+            )
+            .expect("XMemGetWin32HeapStatistics registry entry");
+        runtime
+            .register(
+                "xmem.dll",
+                "XMemGetWin32HeapName",
+                xmem_get_win32_heap_name,
+                XMEM_WIN32_HEAP_NAME_EVIDENCE,
+                4,
+            )
+            .expect("XMemGetWin32HeapName registry entry");
         let services: [(&str, &str, HleFunction, u8); 22] = [
             ("xh_vm.mem.dll", "VmQuery", vm_query, 1),
             ("xh_vm.mem.dll", "VmProtect", vm_protect, 2),
@@ -732,6 +768,52 @@ fn xmem_get_title_heap(_ctx: &mut HleContext, args: &[HleValue]) -> Result<HleVa
     Ok(HleValue::Null)
 }
 
+/// `BOOL XMemGetWin32HeapStatistics(HANDLE Heap, PWIN32_HEAP_STATISTICS Statistics)`.
+///
+/// Public class-A console documentation (docs.xbox.com) publishes both the
+/// signature and the complete `WIN32_HEAP_STATISTICS` layout. xHoly has no
+/// Xbox Win32 heap objects, so the documented "could not be populated"
+/// result — FALSE with no writes to the out buffer — is truthful. The
+/// success path (real commit-size statistics) is deliberately not
+/// implemented; the registry state stays PartiallyImplemented.
+const XMEM_WIN32_HEAP_STATS_EVIDENCE: &str = "docs.xbox.com/reference/system/xmem/functions/xmemgetwin32heapstatistics (public, Xbox One + Series; FALSE because xHoly has no Win32 heap statistics)";
+
+fn xmem_get_win32_heap_statistics(
+    _ctx: &mut HleContext,
+    args: &[HleValue],
+) -> Result<HleValue, HleFault> {
+    match args {
+        [HleValue::Unsigned(_heap), HleValue::Unsigned(_statistics)] => {
+            Ok(HleValue::Boolean(false))
+        }
+        _ => Err(HleFault::InvalidArgument(
+            "XMemGetWin32HeapStatistics(heap, statistics)",
+        )),
+    }
+}
+
+/// `BOOL XMemGetWin32HeapName(HANDLE Heap, PSTR Buffer, SIZE_T SizeOfBuffer, PSIZE_T ReturnLength)`.
+///
+/// Public class-A console documentation (docs.xbox.com). xHoly has no Xbox
+/// Win32 heap objects, so FALSE without touching the guest buffers is the
+/// truthful failure path. Names and the documented `GetLastError` extension
+/// are not fabricated; the registry state stays PartiallyImplemented.
+const XMEM_WIN32_HEAP_NAME_EVIDENCE: &str = "docs.xbox.com/reference/system/xmem/functions/xmemgetwin32heapname (public, Xbox One + Series; FALSE because xHoly has no Win32 heap names)";
+
+fn xmem_get_win32_heap_name(
+    _ctx: &mut HleContext,
+    args: &[HleValue],
+) -> Result<HleValue, HleFault> {
+    match args {
+        [HleValue::Unsigned(_heap), HleValue::Unsigned(_buffer), HleValue::Unsigned(_size), HleValue::Unsigned(_return_length)] => {
+            Ok(HleValue::Boolean(false))
+        }
+        _ => Err(HleFault::InvalidArgument(
+            "XMemGetWin32HeapName(heap, buffer, size, returnLength)",
+        )),
+    }
+}
+
 // --- xHoly VM services (M36) -------------------------------------------
 //
 // These functions implement xHoly-owned scaffold semantics only. They are
@@ -1019,6 +1101,11 @@ mod tests {
                 ("xmem.dll".to_string(), "xmemalloc".to_string()),
                 ("xmem.dll".to_string(), "xmemfree".to_string()),
                 ("xmem.dll".to_string(), "xmemgettitleheap".to_string()),
+                ("xmem.dll".to_string(), "xmemgetwin32heapname".to_string()),
+                (
+                    "xmem.dll".to_string(),
+                    "xmemgetwin32heapstatistics".to_string()
+                ),
                 (
                     "xmem.dll".to_string(),
                     "xmemistoolsmemavailable".to_string()
