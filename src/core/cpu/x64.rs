@@ -5179,6 +5179,168 @@ mod tests {
         ));
     }
 
+    // ---- M62 Phase F-H: repeat engine, budget and partial progress -------
+
+    #[test]
+    fn rep_movs_stos_and_lods_use_rcx_as_the_count() {
+        let src = mem_base() + 0x400;
+        let dst = mem_base() + 0x500;
+        // F3 A4 with RCX=3 copies three bytes.
+        let (mut cpu, mut mem) = machine(&[0xF3, 0xA4, 0xF4]);
+        cpu.regs[reg::RSI] = src;
+        cpu.regs[reg::RDI] = dst;
+        cpu.regs[reg::RCX] = 3;
+        assert!(mem.write_bytes(src, &[1, 2, 3, 4]));
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(mem.read_bytes(dst, 3), Some(vec![1, 2, 3]));
+        assert_eq!(mem.read_bytes(dst + 3, 1), Some(vec![0]));
+        assert_eq!(cpu.regs[reg::RCX], 0);
+        assert_eq!(cpu.regs[reg::RSI], src + 3);
+        assert_eq!(cpu.regs[reg::RDI], dst + 3);
+
+        // F3 AA fills three bytes from AL.
+        let (mut cpu, mut mem) = machine(&[0xB0, 0x7E, 0xF3, 0xAA, 0xF4]);
+        cpu.regs[reg::RDI] = dst;
+        cpu.regs[reg::RCX] = 3;
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(mem.read_bytes(dst, 3), Some(vec![0x7E, 0x7E, 0x7E]));
+        assert_eq!(cpu.regs[reg::RCX], 0);
+        assert_eq!(cpu.regs[reg::RDI], dst + 3);
+
+        // F3 AC leaves the last loaded byte in AL.
+        let (mut cpu, mut mem) = machine(&[0xF3, 0xAC, 0xF4]);
+        cpu.regs[reg::RSI] = src;
+        cpu.regs[reg::RCX] = 3;
+        assert!(mem.write_bytes(src, &[0x11, 0x22, 0x33]));
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX] & 0xFF, 0x33);
+        assert_eq!(cpu.regs[reg::RCX], 0);
+        assert_eq!(cpu.regs[reg::RSI], src + 3);
+    }
+
+    #[test]
+    fn rep_count_zero_executes_no_iteration() {
+        let src = mem_base() + 0x400;
+        let dst = mem_base() + 0x500;
+        let (mut cpu, mut mem) = machine(&[0xF3, 0xA4, 0xF4]);
+        cpu.regs[reg::RSI] = src;
+        cpu.regs[reg::RDI] = dst;
+        cpu.regs[reg::RCX] = 0;
+        assert!(mem.write_bytes(src, &[0x5A]));
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(mem.read_bytes(dst, 1), Some(vec![0]));
+        assert_eq!(cpu.regs[reg::RSI], src);
+        assert_eq!(cpu.regs[reg::RDI], dst);
+        assert_eq!(cpu.regs[reg::RCX], 0);
+    }
+
+    #[test]
+    fn repe_cmps_stops_on_mismatch_and_repne_scas_on_match() {
+        let src = mem_base() + 0x400;
+        let dst = mem_base() + 0x500;
+        // F3 A6 with equal arrays runs to count zero.
+        let (mut cpu, mut mem) = machine(&[0xF3, 0xA6, 0xF4]);
+        cpu.regs[reg::RSI] = src;
+        cpu.regs[reg::RDI] = dst;
+        cpu.regs[reg::RCX] = 3;
+        assert!(mem.write_bytes(src, &[7, 7, 7]));
+        assert!(mem.write_bytes(dst, &[7, 7, 7]));
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RCX], 0);
+        assert_ne!(cpu.rflags & FLAG_ZF, 0, "final comparison flags survive");
+        assert_eq!(cpu.regs[reg::RSI], src + 3);
+
+        // Mismatch on the second element terminates after two iterations.
+        let (mut cpu, mut mem) = machine(&[0xF3, 0xA6, 0xF4]);
+        cpu.regs[reg::RSI] = src;
+        cpu.regs[reg::RDI] = dst;
+        cpu.regs[reg::RCX] = 3;
+        assert!(mem.write_bytes(src, &[7, 7, 7]));
+        assert!(mem.write_bytes(dst, &[7, 9, 7]));
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RCX], 1);
+        assert_eq!(cpu.regs[reg::RSI], src + 2);
+        assert_eq!(cpu.regs[reg::RDI], dst + 2);
+        assert_eq!(cpu.rflags & FLAG_ZF, 0);
+
+        // F2 AE scans until AL matches the destination byte.
+        let (mut cpu, mut mem) = machine(&[0xB0, 0x5A, 0xF2, 0xAE, 0xF4]);
+        cpu.regs[reg::RDI] = dst;
+        cpu.regs[reg::RCX] = 4;
+        assert!(mem.write_bytes(dst, &[1, 2, 0x5A, 9]));
+        run(&mut cpu, &mut mem, 8);
+        assert_ne!(cpu.rflags & FLAG_ZF, 0);
+        assert_eq!(cpu.regs[reg::RCX], 1, "three iterations before the match");
+        assert_eq!(cpu.regs[reg::RDI], dst + 3);
+    }
+
+    #[test]
+    fn invalid_repeat_combinations_fault_explicitly() {
+        // REPNE has no meaning for MOVS.
+        let (mut cpu, mut mem) = machine(&[0xF2, 0xA4]);
+        assert!(matches!(
+            cpu.step(&mut mem),
+            StepOutcome::Fault(CpuFault::IllegalInstruction { opcode: 0xF2, .. })
+        ));
+        // Repeat on a non-string instruction is rejected.
+        let (mut cpu, mut mem) = machine(&[0xF3, 0x90]);
+        assert!(matches!(
+            cpu.step(&mut mem),
+            StepOutcome::Fault(CpuFault::IllegalInstruction { opcode: 0xF3, .. })
+        ));
+    }
+
+    #[test]
+    fn repeat_budget_exhaustion_is_a_distinct_fault_with_partial_progress() {
+        let src = mem_base() + 0x400;
+        let dst = mem_base() + 0x800;
+        let (mut cpu, mut mem) = machine(&[0xF3, 0xA4]);
+        cpu.regs[reg::RSI] = src;
+        cpu.regs[reg::RDI] = dst;
+        cpu.regs[reg::RCX] = MAX_STRING_ITERATIONS + 7;
+        assert!(mem.write_bytes(src, &[0x5A; 64]));
+        let outcome = cpu.step(&mut mem);
+        assert!(matches!(
+            outcome,
+            StepOutcome::Fault(CpuFault::StringBudgetExceeded { iterations, .. })
+                if iterations == MAX_STRING_ITERATIONS
+        ));
+        assert_eq!(cpu.regs[reg::RCX], 7, "completed decrements are preserved");
+        assert_eq!(cpu.regs[reg::RSI], src + MAX_STRING_ITERATIONS);
+        assert_eq!(cpu.regs[reg::RDI], dst + MAX_STRING_ITERATIONS);
+        assert_eq!(mem.read_bytes(dst, 1), Some(vec![0x5A]));
+        assert_eq!(
+            cpu.instructions, 0,
+            "a faulting instruction does not retire"
+        );
+    }
+
+    #[test]
+    fn a_faulting_repeat_iteration_keeps_earlier_iterations_committed() {
+        let src = mem_base() + 0x400;
+        let dst_end = mem_base() + 0x2000; // one byte before the mapping ends
+        let (mut cpu, mut mem) = machine(&[0xF3, 0xA4]);
+        cpu.regs[reg::RSI] = src;
+        cpu.regs[reg::RDI] = dst_end - 1;
+        cpu.regs[reg::RCX] = 3;
+        assert!(mem.write_bytes(src, &[0x11, 0x22, 0x33]));
+        let outcome = cpu.step(&mut mem);
+        assert!(matches!(
+            outcome,
+            StepOutcome::Fault(CpuFault::Memory { write: true, .. })
+        ));
+        assert_eq!(mem.read_bytes(dst_end - 1, 1), Some(vec![0x11]));
+        assert_eq!(cpu.regs[reg::RSI], src + 1);
+        assert_eq!(cpu.regs[reg::RDI], dst_end);
+        assert_eq!(cpu.regs[reg::RCX], 2);
+        assert_eq!(cpu.instructions, 0);
+        assert_eq!(
+            cpu.rip,
+            mem_base(),
+            "instruction pointer stays at the faulting instruction"
+        );
+    }
+
     fn mem_base() -> u64 {
         0x1_0000
     }
