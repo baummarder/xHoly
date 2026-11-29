@@ -323,7 +323,7 @@ fn earlier_milestones_remain_intact() {
     assert_eq!(boot.rax, 0x4D33);
     let registry = xholy::core::hle::HleRegistry::with_known_entries();
     assert_eq!(registry.modules.len(), 7);
-    assert_eq!(registry.functions.len(), 21);
+    assert_eq!(registry.functions.len(), 22);
     assert_eq!(
         registry.function_state("gameinput.dll", "GameInputCreate"),
         xholy::core::hle::ImplementationState::Unsupported

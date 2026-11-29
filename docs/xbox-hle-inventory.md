@@ -52,7 +52,7 @@ Documentation classes used below:
 
 Tally: **0 Implemented, 1 PartiallyImplemented, 5 Unsupported, 1 Unknown**.
 
-## 3. Function inventory (21 entries)
+## 3. Function inventory (22 entries)
 
 | # | Module!symbol | State | Class | Evidence / missing artefact |
 |---:|---|---|---|---|
@@ -60,28 +60,30 @@ Tally: **0 Implemented, 1 PartiallyImplemented, 5 Unsupported, 1 Unknown**.
 | 2 | `xam.xex!XamInputGetState` | Unknown | (d) | Xbox 360 ordinal `0x191`; no Gen9 signature |
 | 3 | `xmem.dll!XMemAlloc` | PartiallyImplemented | (b)/(d) | 2-arg shape `(size, ULONGLONG attributes)` public; attribute bitfield layout restricted. Arity 2. |
 | 4 | `xmem.dll!XMemFree` | PartiallyImplemented | (b)/(d) | `(pointer, attributes)` evidenced by MIT DirectXTex; attributes ignored. Arity 2. |
-| 5 | `xmem.dll!XMemAllocDefault` | Unknown | (d) | No public interface documentation |
-| 6 | `xmem.dll!XMemFreeDefault` | Unknown | (d) | No public interface documentation |
+| 5 | `xmem.dll!XMemAllocDefault` | Unknown | (d) | Public callback shape; hook/default-heap semantics NDA |
+| 6 | `xmem.dll!XMemFreeDefault` | Unknown | (d) | Public callback shape; attributes/hook semantics NDA |
 | 7 | `xmem.dll!XMemVirtualAlloc` | Unknown | (b)/(d) | Contract described publicly; no parameter list or flag values |
 | 8 | `xmem.dll!XMemAllocatePhysicalPages` | Unknown | (b)/(d) | 64 KiB page semantics described; no signature |
 | 9 | `xmem.dll!XMemFreePhysicalPages` | Unknown | (b)/(d) | Role described; no signature |
 | 10 | `xmem.dll!XMemMapPhysicalPages` | Unknown | (b)/(d) | Mapping semantics described; no signature |
 | 11 | `xmem.dll!XMemMapPhysicalPagesScatter` | Unknown | (b)/(d) | Name listed; no signature |
 | 12 | `xmem.dll!XMemTransferMemory` | Unknown | (d) | No public documentation |
-| 13 | `xmem.dll!XMemGetWorkingSetStatistics` | Unknown | (b)/(d) | "in-use footprint query"; no signature or struct layout |
+| 13 | `xmem.dll!XMemGetWorkingSetStatistics` | Unknown | (b)/(d) | Public signature now known; `XMEM_WORKING_SET_STATISTICS` layout/values inaccessible |
 | 14 | `xmem.dll!XMemIsToolsMemAvailable` | **Implemented** | **(a)** | Public docs.xbox.com page (Xbox One + Series): `BOOL XMemIsToolsMemAvailable()`, TRUE only in profiling mode; xHoly has no profiling mode → truthful FALSE (M44) |
-| 15 | `xg_xs.dll!XGCreateTextureComputer` | Unknown | (d) | Exact symbol undocumented; samples use `XGCreateTexture2DComputer` |
-| 16 | `xg_xs.dll!XGSuggestSwizzleMode` | Unknown | (d) | Samples use `XGComputeOptimalSwizzleMode`; sources disagree |
-| 17 | `d3d12_xs.dll!D3D12XboxCreateDevice` | Unknown | (d) | Signature only in restricted `d3d12_xs.h` |
-| 18 | `d3d12_xs.dll!D3D12ConfigureVirtualMemoryX` | Unknown | (d) | No public documentation |
-| 19 | `d3d12_xs.dll!D3D12SerializeVersionedRootSignature` | Unknown | (a)/(c) | PC API public; Xbox export equivalence unverified |
-| 20 | `d3d12_xs.dll!D3D12CreateDevice` | Unsupported | (a)/(d) | PC name public; no guest device shim |
-| 21 | `gameinput.dll!GameInputCreate` | Unsupported | (a)/(d) | Ordinal #1 known; no signature/vtable/struct layout in repo |
+| 15 | `xmem.dll!XMemGetTitleHeap` | **Implemented** | **(a)** | Public docs.xbox.com page (Xbox One + Series): `PVOID XMemGetTitleHeap()`, NULL when no title heap was allocated from the title partition; xHoly has no Xbox title partition → truthful NULL (M45) |
+| 16 | `xg_xs.dll!XGCreateTextureComputer` | Unknown | (d) | Exact symbol undocumented; samples use `XGCreateTexture2DComputer` |
+| 17 | `xg_xs.dll!XGSuggestSwizzleMode` | Unknown | (d) | Samples use `XGComputeOptimalSwizzleMode`; sources disagree |
+| 18 | `d3d12_xs.dll!D3D12XboxCreateDevice` | Unknown | (d) | Signature only in restricted `d3d12_xs.h` |
+| 19 | `d3d12_xs.dll!D3D12ConfigureVirtualMemoryX` | Unknown | (d) | No public documentation |
+| 20 | `d3d12_xs.dll!D3D12SerializeVersionedRootSignature` | Unknown | (a)/(c) | PC API public; Xbox export equivalence unverified |
+| 21 | `d3d12_xs.dll!D3D12CreateDevice` | Unsupported | (a)/(d) | PC name public; no guest device shim |
+| 22 | `gameinput.dll!GameInputCreate` | Unsupported | (a)/(d) | Ordinal #1 known; no signature/vtable/struct layout in repo |
 
-Tally (after M44): **1 Implemented, 2 PartiallyImplemented, 2 Unsupported,
-16 Unknown**. The first fully implemented Xbox API is
-`XMemIsToolsMemAvailable` (class-A public console documentation). Corroborated
-by `tests/guest_xbox_api_tests.rs::registry_tally_reflects_one_implemented_xbox_api`
+Tally (after M45): **2 Implemented, 2 PartiallyImplemented, 2 Unsupported,
+16 Unknown**. The fully implemented APIs are `XMemIsToolsMemAvailable` (M44)
+and `XMemGetTitleHeap` (M45), both from class-A public console documentation
+with no NDA structures. Corroborated by
+`tests/guest_xbox_api_tests.rs::registry_tally_reflects_two_implemented_xbox_apis`
 and `tests/xbox_hle_inventory_tests.rs`.
 
 ## 4. Per-API implementation assessment
@@ -103,9 +105,10 @@ invalid parameters, allocation/free lifecycle and registry consistency.
 **Status remains `PartiallyImplemented`** until attribute semantics are
 publicly documented.
 
-All other 10 `xmem.dll` entries have role-only or no evidence. Implementing
-them would require inventing parameter lists, flag values or structure
-layouts. They stay `Unknown`.
+The other 9 `xmem.dll` entries have role-only, shape-only or no public
+evidence. Implementing them would require inventing parameter lists, flag
+values, hook semantics or structure layouts. They stay `Unknown`. The two
+argument-free queries documented in M44/M45 are the only exceptions.
 
 ### 4.2 KernelX (M37.3)
 
@@ -179,7 +182,7 @@ No Xbox API status was changed. The milestone delivers:
 | P1 | Documentation | This inventory; record role-only evidence explicitly |
 | P2 | `GameInputCreate` | Research gate: citable public signature/vtable required |
 | P3 | `d3d12_xs.dll` exports | Export verification + real guest device shim required |
-| P4 | All 17 Unknown entries | Unchanged until verifiable public documentation exists |
+| P4 | All 16 Unknown entries | Unchanged until verifiable public documentation exists (M44/M45 implemented two class-A queries) |
 
 ## 8. Known limitations
 

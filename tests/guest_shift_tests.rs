@@ -96,7 +96,7 @@ fn trace_round_trip_still_works() {
 fn earlier_milestones_remain_intact() {
     let xbox = xholy::core::hle::HleRegistry::with_known_entries();
     assert_eq!(xbox.modules.len(), 7);
-    assert_eq!(xbox.functions.len(), 21);
+    assert_eq!(xbox.functions.len(), 22);
     let mut count = (0, 0, 0, 0);
     for f in &xbox.functions {
         match f.state {
@@ -106,5 +106,5 @@ fn earlier_milestones_remain_intact() {
             xholy::core::hle::ImplementationState::Unknown => count.3 += 1,
         }
     }
-    assert_eq!(count, (1, 2, 2, 16), "M44 adds XMemIsToolsMemAvailable");
+    assert_eq!(count, (2, 2, 2, 16), "M45 adds XMemGetTitleHeap");
 }

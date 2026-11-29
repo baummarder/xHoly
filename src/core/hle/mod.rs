@@ -217,6 +217,12 @@ impl HleRegistry {
                 state: ImplementationState::Implemented,
                 evidence: "docs.xbox.com/reference/system/xmem/functions/xmemistoolsmemavailable: public BOOL XMemIsToolsMemAvailable() with no parameters, TRUE only in profiling mode, supported on Xbox One family and Xbox Series consoles; xHoly has no profiling mode so FALSE is the truthful result".into(),
             },
+            FunctionMeta {
+                module: "xmem.dll".into(),
+                name: "XMemGetTitleHeap".into(),
+                state: ImplementationState::Implemented,
+                evidence: "docs.xbox.com/reference/system/xmem/functions/xmemgettitleheap: public PVOID XMemGetTitleHeap() with no parameters, NULL when no title heap was allocated from the title partition, supported on Xbox One family and Xbox Series consoles; xHoly has no Xbox title partition or HeapAlloc-backed title heap (its GuestHeap is xHoly-owned infrastructure), so NULL is the truthful result".into(),
+            },
             // --- xg_xs.dll ------------------------------------------------
             FunctionMeta {
                 module: "xg_xs.dll".into(),
@@ -444,8 +450,8 @@ mod tests {
     #[test]
     fn gen9_symbol_states_match_the_documented_research() {
         let r = HleRegistry::with_known_entries();
-        // Only the two xmem shims are partially implemented; the public
-        // tools-memory query is fully implemented (M44).
+        // Only the two xmem shims are partially implemented; the two public
+        // argument-free queries are fully implemented (M44, M45).
         assert_eq!(
             r.function_state("xmem.dll", "XMemAlloc"),
             ImplementationState::PartiallyImplemented
@@ -473,10 +479,14 @@ mod tests {
                 "{symbol}"
             );
         }
-        // Public class-A console documentation supports a complete
-        // implementation of this argument-free boolean query.
+        // Public class-A console documentation supports complete
+        // implementations of these argument-free queries (M44, M45).
         assert_eq!(
             r.function_state("xmem.dll", "XMemIsToolsMemAvailable"),
+            ImplementationState::Implemented
+        );
+        assert_eq!(
+            r.function_state("xmem.dll", "XMemGetTitleHeap"),
             ImplementationState::Implemented
         );
         for symbol in ["XGCreateTextureComputer", "XGSuggestSwizzleMode"] {

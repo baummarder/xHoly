@@ -21,7 +21,7 @@ fn xbox_runtime() -> HleRuntime {
 fn registry_inventory_matches_the_documented_audit() {
     let registry = HleRegistry::with_known_entries();
     assert_eq!(registry.modules.len(), 7);
-    assert_eq!(registry.functions.len(), 21);
+    assert_eq!(registry.functions.len(), 22);
 
     let mut implemented = 0;
     let mut partial = 0;
@@ -41,8 +41,9 @@ fn registry_inventory_matches_the_documented_audit() {
             function.name
         );
     }
-    // M44: XMemIsToolsMemAvailable is the first fully implemented API.
-    assert_eq!(implemented, 1);
+    // M44/M45: two argument-free, publicly documented queries are
+    // fully implemented; the other entries keep their honest states.
+    assert_eq!(implemented, 2);
     assert_eq!(partial, 2);
     assert_eq!(unsupported, 2);
     assert_eq!(unknown, 16);
@@ -60,19 +61,22 @@ fn registry_inventory_matches_the_documented_audit() {
     }
 }
 
-/// All 21 entries are dispatched centrally; no entry returns a fake value.
+/// All 22 entries are dispatched centrally; no entry returns a fake value.
 #[test]
 fn every_xbox_entry_dispatches_through_the_single_runtime() {
     let registry = HleRegistry::with_known_entries();
     let mut runtime = xbox_runtime();
     let functions = registry.functions.clone();
-    assert_eq!(functions.len(), 21);
+    assert_eq!(functions.len(), 22);
 
     for function in functions {
         let verdict = ApiVerdict::resolve(&registry, &function.module, &function.name);
-        // The documented zero-argument query must be called with no args;
+        // The documented zero-argument queries must be called with no args;
         // every other entry keeps the generic two-word probe.
-        let args: &[HleValue] = if function.name == "XMemIsToolsMemAvailable" {
+        let args: &[HleValue] = if matches!(
+            function.name.as_str(),
+            "XMemIsToolsMemAvailable" | "XMemGetTitleHeap"
+        ) {
             &[]
         } else {
             &[HleValue::Unsigned(64), HleValue::Unsigned(0)]
@@ -99,8 +103,8 @@ fn every_xbox_entry_dispatches_through_the_single_runtime() {
                 ));
             }
             ImplementationState::Implemented => {
-                // The registry currently has none; if one is added it must
-                // be registered and actually implemented.
+                // Every Implemented entry must be registered and actually
+                // implemented behind the single dispatcher.
                 assert_eq!(result.status, DispatchStatus::Completed);
             }
         }
@@ -110,7 +114,7 @@ fn every_xbox_entry_dispatches_through_the_single_runtime() {
     let stats = runtime.stats();
     assert_eq!(
         stats.completed + stats.unsupported + stats.unknown + stats.failed,
-        21
+        22
     );
     assert!(runtime.dispatch_trace().len() <= 128);
 }

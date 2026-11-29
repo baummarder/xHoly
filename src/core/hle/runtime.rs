@@ -292,6 +292,15 @@ impl HleRuntime {
             )
             .expect("XMemIsToolsMemAvailable must be an implemented registry entry");
         runtime
+            .register(
+                "xmem.dll",
+                "XMemGetTitleHeap",
+                xmem_get_title_heap,
+                XMEM_TITLE_HEAP_EVIDENCE,
+                0,
+            )
+            .expect("XMemGetTitleHeap must be an implemented registry entry");
+        runtime
     }
 
     /// Runtime with the separate xHoly VM scaffold services registered.
@@ -317,6 +326,15 @@ impl HleRuntime {
                 0,
             )
             .expect("XMemIsToolsMemAvailable registry entry");
+        runtime
+            .register(
+                "xmem.dll",
+                "XMemGetTitleHeap",
+                xmem_get_title_heap,
+                XMEM_TITLE_HEAP_EVIDENCE,
+                0,
+            )
+            .expect("XMemGetTitleHeap registry entry");
         let services: [(&str, &str, HleFunction, u8); 22] = [
             ("xh_vm.mem.dll", "VmQuery", vm_query, 1),
             ("xh_vm.mem.dll", "VmProtect", vm_protect, 2),
@@ -694,6 +712,26 @@ fn xmem_is_tools_mem_available(
     Ok(HleValue::Boolean(false))
 }
 
+/// `PVOID XMemGetTitleHeap()` — public, console-documented query
+/// (docs.xbox.com/reference/system/xmem/functions/xmemgettitleheap).
+///
+/// Returns the pointer to the title heap previously allocated from the
+/// title partition, or NULL when the title has no title heap. xHoly has no
+/// Xbox title partition and no `HeapAlloc`-backed title heap: its
+/// `GuestHeap` is xHoly-owned bookkeeping and is deliberately not presented
+/// as an Xbox title heap. NULL is therefore the truthful result. No
+/// arguments, no host pointer exposure, no invented heap identity.
+const XMEM_TITLE_HEAP_EVIDENCE: &str = "docs.xbox.com/reference/system/xmem/functions/xmemgettitleheap (public, Xbox One + Series; NULL without an Xbox title partition)";
+
+fn xmem_get_title_heap(_ctx: &mut HleContext, args: &[HleValue]) -> Result<HleValue, HleFault> {
+    if !args.is_empty() {
+        return Err(HleFault::InvalidArgument(
+            "XMemGetTitleHeap() takes no arguments",
+        ));
+    }
+    Ok(HleValue::Null)
+}
+
 // --- xHoly VM services (M36) -------------------------------------------
 //
 // These functions implement xHoly-owned scaffold semantics only. They are
@@ -980,6 +1018,7 @@ mod tests {
             vec![
                 ("xmem.dll".to_string(), "xmemalloc".to_string()),
                 ("xmem.dll".to_string(), "xmemfree".to_string()),
+                ("xmem.dll".to_string(), "xmemgettitleheap".to_string()),
                 (
                     "xmem.dll".to_string(),
                     "xmemistoolsmemavailable".to_string()

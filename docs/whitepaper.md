@@ -90,14 +90,18 @@ events, mutexes, system info) in a namespace explicitly separate from Xbox
 APIs. A synthetic guest calls two modules in sequence and returns a
 verifiable result. See [milestone-36.md](milestone-36.md).
 
-Milestone 37 completes the evidence audit of all 21 Xbox API entries and
-documents which ones can be implemented without inventing signatures,
-flags, layouts or return conventions. None can: the registry therefore
-keeps 0 Implemented, 2 PartiallyImplemented, 2 Unsupported and 17 Unknown
-entries. All entries are dispatched through the single resolver/dispatcher
-with no fabricated return value. xHoly VM services remain outside the Xbox
-compatibility rating. See [xbox-hle-inventory.md](xbox-hle-inventory.md)
-and [milestone-37.md](milestone-37.md).
+Milestone 37 completed the evidence audit of the then-21 Xbox API entries
+and documented which ones could be implemented without inventing
+signatures, flags, layouts or return conventions. At that time none could:
+the tally was 0 Implemented, 2 PartiallyImplemented, 2 Unsupported and
+17 Unknown. M44 and M45 later added two argument-free, class-A documented
+queries (`XMemIsToolsMemAvailable`, `XMemGetTitleHeap`); the current tally
+is 22 entries with 2 Implemented, 2 PartiallyImplemented, 2 Unsupported
+and 16 Unknown. All entries are dispatched through the single
+resolver/dispatcher with no fabricated return value. xHoly VM services
+remain outside the Xbox compatibility rating. See
+[xbox-hle-inventory.md](xbox-hle-inventory.md), [milestone-44.md](milestone-44.md)
+and [milestone-45.md](milestone-45.md).
 
 ## 4. GPU translation
 
