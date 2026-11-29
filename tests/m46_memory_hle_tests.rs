@@ -337,7 +337,11 @@ fn registry_tally_and_m33_m45_regressions_hold() {
             ImplementationState::Unknown => count.3 += 1,
         }
     }
-    assert_eq!(count, (2, 4, 2, 16));
+    assert_eq!(
+        count,
+        (2, 7, 2, 13),
+        "M52 adds three physical-page failure paths"
+    );
 
     let boot = xholy::core::pipeline::boot::run_synthetic_boot(1_000).unwrap();
     assert_eq!(

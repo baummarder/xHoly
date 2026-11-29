@@ -36,7 +36,11 @@ fn documented_signatures_do_not_upgrade_registry_states() {
         }
         acc
     });
-    assert_eq!(counts, (2, 4, 2, 16), "M46 adds two Win32 heap queries");
+    assert_eq!(
+        counts,
+        (2, 7, 2, 13),
+        "M52 adds three physical-page failure paths"
+    );
 }
 
 #[test]

@@ -189,7 +189,11 @@ fn registry_tally_reflects_two_implemented_xbox_apis() {
             ImplementationState::Unknown => count.3 += 1,
         }
     }
-    assert_eq!(count, (2, 4, 2, 16), "M46 adds two Win32 heap queries");
+    assert_eq!(
+        count,
+        (2, 7, 2, 13),
+        "M52 adds three physical-page failure paths"
+    );
     // Everything else stays honest: GameInput / D3D12-XS unchanged.
     assert_eq!(
         registry.function_state("xmem.dll", "XMemIsToolsMemAvailable"),

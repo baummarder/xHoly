@@ -184,20 +184,20 @@ impl HleRegistry {
             FunctionMeta {
                 module: "xmem.dll".into(),
                 name: "XMemFreePhysicalPages".into(),
-                state: ImplementationState::Unknown,
-                evidence: "public GDK memory page describes the role but publishes no signature".into(),
+                state: ImplementationState::PartiallyImplemented,
+                evidence: "docs.xbox.com/reference/system/xmem/functions/xmemfreephysicalpages: public BOOL(ULONG_PTR, PULONG_PTR) with Xbox One + Series support and a documented FALSE failure path; xHoly has no Xbox physical pages so FALSE is truthful. The by-value declaration conflicts with the remark about setting the count, so no count write is attempted; success path not implemented".into(),
             },
             FunctionMeta {
                 module: "xmem.dll".into(),
                 name: "XMemMapPhysicalPages".into(),
-                state: ImplementationState::Unknown,
-                evidence: "public GDK memory page describes mapping semantics but publishes no signature".into(),
+                state: ImplementationState::PartiallyImplemented,
+                evidence: "docs.xbox.com/reference/system/xmem/functions/xmemmapphysicalpages: public PVOID(PVOID, ULONG_PTR, PULONG_PTR) with Xbox One + Series support and NULL on mapping failure; xHoly has no Xbox reservations/PFNs/MMU so NULL is truthful, success path not implemented".into(),
             },
             FunctionMeta {
                 module: "xmem.dll".into(),
                 name: "XMemMapPhysicalPagesScatter".into(),
-                state: ImplementationState::Unknown,
-                evidence: "public GDK memory page lists the function but publishes no signature".into(),
+                state: ImplementationState::PartiallyImplemented,
+                evidence: "docs.xbox.com/reference/system/xmem/functions/xmemmapphysicalpagesscatter: public BOOL(PVOID*, ULONG_PTR, PULONG_PTR) with Xbox One + Series support and FALSE on mapping failure; xHoly has no Xbox reservations/PFNs/MMU so FALSE is truthful, no GetLastError invented, success path not implemented".into(),
             },
             FunctionMeta {
                 module: "xmem.dll".into(),
@@ -470,6 +470,9 @@ mod tests {
             "XMemFree",
             "XMemGetWin32HeapStatistics",
             "XMemGetWin32HeapName",
+            "XMemFreePhysicalPages",
+            "XMemMapPhysicalPages",
+            "XMemMapPhysicalPagesScatter",
         ] {
             assert_eq!(
                 r.function_state("xmem.dll", symbol),
@@ -484,9 +487,6 @@ mod tests {
             "XMemFreeDefault",
             "XMemVirtualAlloc",
             "XMemAllocatePhysicalPages",
-            "XMemFreePhysicalPages",
-            "XMemMapPhysicalPages",
-            "XMemMapPhysicalPagesScatter",
             "XMemTransferMemory",
             "XMemGetWorkingSetStatistics",
         ] {

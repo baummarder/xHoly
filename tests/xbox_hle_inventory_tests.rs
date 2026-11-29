@@ -44,9 +44,9 @@ fn registry_inventory_matches_the_documented_audit() {
     // M44/M45: two argument-free queries are fully implemented. M46 adds
     // two publicly documented failure-path Win32 heap queries as partial.
     assert_eq!(implemented, 2);
-    assert_eq!(partial, 4);
+    assert_eq!(partial, 7);
     assert_eq!(unsupported, 2);
-    assert_eq!(unknown, 16);
+    assert_eq!(unknown, 13);
 
     // The xHoly VM namespace is separate and never enters this inventory.
     assert_eq!(
@@ -71,6 +71,11 @@ fn every_xbox_entry_dispatches_through_the_single_runtime() {
 
     let no_args: [HleValue; 0] = [];
     let two_args = [HleValue::Unsigned(64), HleValue::Unsigned(0)];
+    let three_args = [
+        HleValue::Unsigned(64),
+        HleValue::Unsigned(0),
+        HleValue::Unsigned(8),
+    ];
     let four_args = [
         HleValue::Unsigned(64),
         HleValue::Unsigned(0),
@@ -79,10 +84,11 @@ fn every_xbox_entry_dispatches_through_the_single_runtime() {
     ];
     for function in functions {
         let verdict = ApiVerdict::resolve(&registry, &function.module, &function.name);
-        // Use each API's declared arity: 0 for the queries, 4 for the
-        // Win32 heap-name call, 2 for everything else.
+        // Use each API's declared arity: 0 for the queries, 3 for the
+        // mapping calls, 4 for the Win32 heap-name call, 2 for the rest.
         let args: &[HleValue] = match function.name.as_str() {
             "XMemIsToolsMemAvailable" | "XMemGetTitleHeap" => &no_args,
+            "XMemMapPhysicalPages" | "XMemMapPhysicalPagesScatter" => &three_args,
             "XMemGetWin32HeapName" => &four_args,
             _ => &two_args,
         };

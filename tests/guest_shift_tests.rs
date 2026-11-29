@@ -106,5 +106,9 @@ fn earlier_milestones_remain_intact() {
             xholy::core::hle::ImplementationState::Unknown => count.3 += 1,
         }
     }
-    assert_eq!(count, (2, 4, 2, 16), "M46 adds two Win32 heap queries");
+    assert_eq!(
+        count,
+        (2, 7, 2, 13),
+        "M52 adds three physical-page failure paths"
+    );
 }

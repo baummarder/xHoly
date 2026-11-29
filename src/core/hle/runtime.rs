@@ -319,6 +319,33 @@ impl HleRuntime {
             )
             .expect("XMemGetWin32HeapName must be a registered partial entry");
         runtime
+            .register(
+                "xmem.dll",
+                "XMemFreePhysicalPages",
+                xmem_free_physical_pages,
+                XMEM_FREE_PHYSICAL_EVIDENCE,
+                2,
+            )
+            .expect("XMemFreePhysicalPages must be a registered partial entry");
+        runtime
+            .register(
+                "xmem.dll",
+                "XMemMapPhysicalPages",
+                xmem_map_physical_pages,
+                XMEM_MAP_PHYSICAL_EVIDENCE,
+                3,
+            )
+            .expect("XMemMapPhysicalPages must be a registered partial entry");
+        runtime
+            .register(
+                "xmem.dll",
+                "XMemMapPhysicalPagesScatter",
+                xmem_map_physical_pages_scatter,
+                XMEM_MAP_SCATTER_EVIDENCE,
+                3,
+            )
+            .expect("XMemMapPhysicalPagesScatter must be a registered partial entry");
+        runtime
     }
 
     /// Runtime with the separate xHoly VM scaffold services registered.
@@ -371,6 +398,33 @@ impl HleRuntime {
                 4,
             )
             .expect("XMemGetWin32HeapName registry entry");
+        runtime
+            .register(
+                "xmem.dll",
+                "XMemFreePhysicalPages",
+                xmem_free_physical_pages,
+                XMEM_FREE_PHYSICAL_EVIDENCE,
+                2,
+            )
+            .expect("XMemFreePhysicalPages registry entry");
+        runtime
+            .register(
+                "xmem.dll",
+                "XMemMapPhysicalPages",
+                xmem_map_physical_pages,
+                XMEM_MAP_PHYSICAL_EVIDENCE,
+                3,
+            )
+            .expect("XMemMapPhysicalPages registry entry");
+        runtime
+            .register(
+                "xmem.dll",
+                "XMemMapPhysicalPagesScatter",
+                xmem_map_physical_pages_scatter,
+                XMEM_MAP_SCATTER_EVIDENCE,
+                3,
+            )
+            .expect("XMemMapPhysicalPagesScatter registry entry");
         let services: [(&str, &str, HleFunction, u8); 22] = [
             ("xh_vm.mem.dll", "VmQuery", vm_query, 1),
             ("xh_vm.mem.dll", "VmProtect", vm_protect, 2),
@@ -814,6 +868,75 @@ fn xmem_get_win32_heap_name(
     }
 }
 
+// --- M52: documented physical-page failure paths -----------------------
+//
+// xHoly has no Xbox physical-page allocator, PFN array or graphics MMU. The
+// three APIs below implement only the failure behaviour that Microsoft's
+// public console documentation states explicitly. They never claim a
+// successful release or mapping, never touch a PFN array, and never expose
+// xHoly host allocations as Xbox physical pages.
+
+/// `BOOL XMemFreePhysicalPages(ULONG_PTR NumberOfPages, PULONG_PTR PageArray)`.
+///
+/// Public docs return FALSE when not all requested pages were released.
+/// xHoly owns no Xbox physical pages, so FALSE is the truthful result.
+/// The remarks say `NumberOfPages` is "set to" the released count, but the
+/// published declaration passes it **by value**; writing through the first
+/// argument would be guessing at a pointer semantic the docs do not state.
+/// Therefore no guest memory is touched at all on this failure path.
+const XMEM_FREE_PHYSICAL_EVIDENCE: &str = "docs.xbox.com/reference/system/xmem/functions/xmemfreephysicalpages (public, Xbox One + Series; FALSE because xHoly has no Xbox physical pages; no count write because the by-value declaration conflicts with the remark)";
+
+fn xmem_free_physical_pages(
+    _ctx: &mut HleContext,
+    args: &[HleValue],
+) -> Result<HleValue, HleFault> {
+    match args {
+        [HleValue::Unsigned(_count), HleValue::Unsigned(_pfn)] => Ok(HleValue::Boolean(false)),
+        _ => Err(HleFault::InvalidArgument(
+            "XMemFreePhysicalPages(numberOfPages, pageArray)",
+        )),
+    }
+}
+
+/// `PVOID XMemMapPhysicalPages(PVOID VirtualAddress, ULONG_PTR NumberOfPages, PULONG_PTR PageArray)`.
+///
+/// Public docs return NULL when the mapping fails. xHoly has no Xbox
+/// reservations, PFNs or MMU, so every call fails truthfully. No guest
+/// buffer is read or written and no cache attributes are interpreted.
+const XMEM_MAP_PHYSICAL_EVIDENCE: &str = "docs.xbox.com/reference/system/xmem/functions/xmemmapphysicalpages (public, Xbox One + Series; NULL because xHoly has no Xbox physical-page mappings)";
+
+fn xmem_map_physical_pages(_ctx: &mut HleContext, args: &[HleValue]) -> Result<HleValue, HleFault> {
+    match args {
+        [HleValue::Unsigned(_va), HleValue::Unsigned(_count), HleValue::Unsigned(_pfn)] => {
+            Ok(HleValue::Null)
+        }
+        _ => Err(HleFault::InvalidArgument(
+            "XMemMapPhysicalPages(virtualAddress, numberOfPages, pageArray)",
+        )),
+    }
+}
+
+/// `BOOL XMemMapPhysicalPagesScatter(PVOID *VirtualAddressArray, ULONG_PTR NumberOfPages, PULONG_PTR PageArray)`.
+///
+/// Public docs return FALSE on mapping failure and do not state a
+/// `GetLastError` extension for this API. xHoly returns FALSE without
+/// touching either guest array; no partial-success semantics are assumed.
+const XMEM_MAP_SCATTER_EVIDENCE: &str = "docs.xbox.com/reference/system/xmem/functions/xmemmapphysicalpagesscatter (public, Xbox One + Series; FALSE because xHoly has no Xbox physical-page mappings)";
+
+fn xmem_map_physical_pages_scatter(
+    _ctx: &mut HleContext,
+    args: &[HleValue],
+) -> Result<HleValue, HleFault> {
+    match args {
+        [HleValue::Unsigned(_va_array), HleValue::Unsigned(_count), HleValue::Unsigned(_pfn)] => {
+            Ok(HleValue::Boolean(false))
+        }
+        _ => Err(HleFault::InvalidArgument(
+            "XMemMapPhysicalPagesScatter(virtualAddressArray, numberOfPages, pageArray)",
+        )),
+    }
+}
+
 // --- xHoly VM services (M36) -------------------------------------------
 //
 // These functions implement xHoly-owned scaffold semantics only. They are
@@ -1100,6 +1223,7 @@ mod tests {
             vec![
                 ("xmem.dll".to_string(), "xmemalloc".to_string()),
                 ("xmem.dll".to_string(), "xmemfree".to_string()),
+                ("xmem.dll".to_string(), "xmemfreephysicalpages".to_string()),
                 ("xmem.dll".to_string(), "xmemgettitleheap".to_string()),
                 ("xmem.dll".to_string(), "xmemgetwin32heapname".to_string()),
                 (
@@ -1109,6 +1233,11 @@ mod tests {
                 (
                     "xmem.dll".to_string(),
                     "xmemistoolsmemavailable".to_string()
+                ),
+                ("xmem.dll".to_string(), "xmemmapphysicalpages".to_string()),
+                (
+                    "xmem.dll".to_string(),
+                    "xmemmapphysicalpagesscatter".to_string()
                 )
             ]
         );
