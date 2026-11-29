@@ -127,13 +127,13 @@ The GUI currently reaches PE/HLE data only by **importing an exported trace file
 
 | Group | Supported | Not supported |
 |---|---|---|
-| Data movement | `MOV r32/r64,imm`, `MOV r/m,r`, `MOV r,r/m`, `MOV r/m,imm32`, `LEA`, `MOVZX`, `MOVSX` | `MOVSXD`, byte/word `MOV` immediates |
+| Data movement | `MOV r32/r64,imm`, `MOV r/m,r`, `MOV r,r/m`, `MOV r/m,imm32`, `LEA`, `MOVZX`, `MOVSX`, `MOVSXD` | byte/word `MOV` immediates |
 | Arithmetic | `ADD`, `OR`, `ADC`, `SBB`, `AND`, `SUB`, `XOR`, `CMP`, `INC`, `DEC`, `NEG`, `IMUL` (2/3 operand) | `MUL`, `DIV`, `IDIV`, 1-operand `IMUL` |
-| Logical | `AND`, `OR`, `XOR`, `TEST r/m,r` | `TEST r/m,imm` |
+| Logical | `AND`, `OR`, `XOR`, `TEST r/m,r`, `TEST EAX/RAX,imm32` (`A9`) | `TEST AL,imm8` (`A8`), byte/word ALU |
 | Shifts | `SHL`/`SHR` by imm8, by 1, by CL | `SAR`, rotates, `SHLD`/`SHRD`, byte shifts |
 | Control flow | `JMP rel8/rel32`, all 16 `Jcc`, `JRCXZ`, `LOOP*`, `CALL rel32`, `CALL r/m64`, `RET`, `SETcc`, `CMOVcc` | far jumps, `INT`/`INT3`, `JECXZ` |
 | Stack | `PUSH r64`, `POP r64` with bounds | `PUSH imm`, `PUSH r/m`, `POP r/m` |
-| Extensions | `XCHG r/m,r`, `CBW/CWDE/CDQE`, `CWD/CDQ/CQO`, `NOP`, `HLT` | **SSE/SSE2/AVX: none** (no XMM/YMM registers exist) |
+| Extensions | `XCHG r/m,r`, `BSWAP r32/r64`, `CWDE/CDQE` (`98`), `CWD/CDQ/CQO` (`99`), `NOP`, `HLT` | 16-bit `CBW`/`CWD`, **SSE/SSE2/AVX: none** (no XMM/YMM registers exist) |
 
 - **Registers:** 16 general-purpose 64-bit registers in x86 encoding order; narrow access by masking. No XMM/YMM, FPU, segment or control registers.
 - **Flags:** CF, PF, AF, ZF, SF, OF are modelled with Intel-defined semantics for supported operations. DF, IF and TF are not modelled. Bit 1 is always set.
@@ -227,6 +227,11 @@ cargo run -- --gui --gui-trace trace.xholy-trace.json
 cargo run -- --guest-test
 cargo run -- --guest-test --json
 
+# Synthetic lifecycle guest: allocate, write, read, query, free, defined exit
+cargo run -- --guest-lifecycle
+cargo run -- --guest-lifecycle --lifecycle-trace-out lifecycle.xholy-trace.json
+cargo run -- --gui --gui-trace lifecycle.xholy-trace.json
+
 # Media discovery and legacy game scaffold
 cargo run -- --drives
 cargo run -- --mount D:\ --list
@@ -269,7 +274,8 @@ The crate uses a single Cargo workspace with a library and one binary. No Micros
 |---|---|---|
 | Unit tests | `cargo test --lib` | CPU semantics, flags, ABI, registry, resolver, heap bounds, progress derivation |
 | Integration tests | `cargo test --workspace` | Guest IAT dispatch, synthetic guests, COM, trace round-trips, CLI |
-| CPU tests | `src/core/cpu/x64.rs` | Decoding, flags, faults, 42 x64 unit tests |
+| CPU tests | `src/core/cpu/x64.rs` | Decoding, flags, faults, 45 x64 unit tests |
+| Synthetic guest tests | `tests/synthetic_guest_runtime_tests.rs` | Three-call lifecycle, failure exits, HLE failure, step limit, trace re-import |
 | HLE tests | `tests/guest_xbox_api_tests.rs`, `tests/m46_*`, `tests/m47_*` | Evidence states, arity faults, guest pointers, blocker boundaries |
 | GUI/CLI tests | `tests/gui*`, `tests/cli_progress_tests.rs`, `tests/m48_cli_trace_tests.rs` | Panels, progress block, versioned trace export |
 
@@ -285,7 +291,7 @@ At M48 the workspace test suite is green: 566 library tests plus all integration
 
 ## 13. Project Roadmap
 
-Milestones M33–M47 established the loader, CPU subset, HLE registry, guest COM, trace schema and evidence gates. M48 adds verified CPU instructions, GUI-importable CLI traces and this README. Next technical goals are documented in [docs/milestone-48.md](docs/milestone-48.md) and [ROADMAP.md](ROADMAP.md); open research areas include `XMemMakeTag` packing, `XMEM_BASIC_INFORMATION` and additional class-A/B Xbox APIs. No completion dates are promised.
+Milestones M33–M47 established the loader, CPU subset, HLE registry, guest COM, trace schema and evidence gates. M48 added verified CPU instructions, GUI-importable CLI traces and this README. M49 adds a reusable synthetic multi-call guest runtime, three more x64 instructions and a correction to CWDE semantics. Next technical goals are documented in [docs/milestone-49.md](docs/milestone-49.md) and [ROADMAP.md](ROADMAP.md); open research areas include `XMemMakeTag` packing, `XMEM_BASIC_INFORMATION` and additional class-A/B Xbox APIs. No completion dates are promised.
 
 ### Progress report (derived)
 

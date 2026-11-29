@@ -560,6 +560,16 @@ pub fn export_text(report: &ExecutionReport) -> String {
     report.render_text()
 }
 
+/// Run the self-contained synthetic lifecycle guest (allocation → write →
+/// read → compare → query → free → exit) through the same pipeline used by
+/// `--trace`. No file access and no second dispatcher.
+pub fn run_synthetic_lifecycle_trace(max_steps: u64) -> Result<ExecutionReport, String> {
+    let bytes = crate::core::loader::pe64::synthetic_lifecycle_guest();
+    let mut session = GuestSession::load("lifecycle.exe", &bytes, HleRuntime::with_foundation())
+        .map_err(|e| format!("cannot load synthetic lifecycle guest: {e}"))?;
+    Ok(session.run(max_steps))
+}
+
 /// Read a PE32+ executable read-only (never modifying it), run it in a
 /// [`GuestSession`] with [`HleRuntime::with_foundation`], and return its
 /// [`ExecutionReport`].

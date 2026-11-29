@@ -38,6 +38,15 @@ struct Args {
     #[arg(long, value_name = "PATH")]
     gui_trace: Option<PathBuf>,
 
+    /// Run the synthetic lifecycle guest: allocate, write, read, compare,
+    /// query, free and exit with a defined marker (no file access).
+    #[arg(long)]
+    guest_lifecycle: bool,
+
+    /// Versioned trace file for --guest-lifecycle, openable by the GUI.
+    #[arg(long, value_name = "PATH", requires = "guest_lifecycle")]
+    lifecycle_trace_out: Option<std::path::PathBuf>,
+
     /// Run the self-contained synthetic M33 guest boot (no file access).
     /// Prints an ordered boot trace with load, memory, stack, entry point,
     /// CPU steps, HLE invocation/return, guest exit and final result.
@@ -298,6 +307,43 @@ fn main() {
                 }
                 Err(e) => {
                     eprintln!("xHoly: cannot export trace file: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        return;
+    }
+    if args.guest_lifecycle {
+        let max_steps = args.max_steps.unwrap_or(10_000);
+        let report = match xholy::core::pipeline::trace::run_synthetic_lifecycle_trace(max_steps) {
+            Ok(report) => report,
+            Err(e) => {
+                eprintln!("xHoly: {e}");
+                std::process::exit(1);
+            }
+        };
+        let rendered = if args.json {
+            match xholy::core::pipeline::trace::export_json(&report) {
+                Ok(text) => format!("{text}\n"),
+                Err(e) => {
+                    eprintln!("xHoly: cannot serialise trace: {e}");
+                    std::process::exit(1);
+                }
+            }
+        } else {
+            xholy::core::pipeline::trace::export_text(&report)
+        };
+        print!("{rendered}");
+        if let Some(path) = args.lifecycle_trace_out.as_deref() {
+            match xholy::core::pipeline::trace::export_trace_file(&report, Vec::new()) {
+                Ok(text) => {
+                    if let Err(e) = std::fs::write(path, text.as_bytes()) {
+                        eprintln!("xHoly: cannot write lifecycle trace: {e}");
+                        std::process::exit(1);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("xHoly: cannot export lifecycle trace: {e}");
                     std::process::exit(1);
                 }
             }

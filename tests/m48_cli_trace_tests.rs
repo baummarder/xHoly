@@ -53,6 +53,27 @@ fn cli_trace_file_out_is_importable_by_the_gui() {
 }
 
 #[test]
+fn synthetic_lifecycle_can_be_exported_from_cli_for_the_gui() {
+    let output = temp_path("lifecycle.xholy-trace.json");
+    let result = Command::new(env!("CARGO_BIN_EXE_xholy"))
+        .arg("--guest-lifecycle")
+        .arg("--lifecycle-trace-out")
+        .arg(&output)
+        .output()
+        .expect("run xholy");
+    assert!(
+        result.status.success(),
+        "CLI failed: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let text = std::fs::read_to_string(&output).expect("read lifecycle trace");
+    let trace = import_trace_file(&text).expect("GUI must import lifecycle trace");
+    assert_eq!(trace.kind, TraceKind::Execution);
+    assert_eq!(trace.report.dispatches().count(), 3);
+    let _ = std::fs::remove_file(output);
+}
+
+#[test]
 fn bare_json_output_remains_schema_less_for_backward_compatibility() {
     let input = temp_path("bare.exe");
     let bytes = pe64::synthetic_pe_calling("xmem.dll", "XMemIsToolsMemAvailable");
