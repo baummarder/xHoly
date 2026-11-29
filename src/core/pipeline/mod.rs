@@ -556,6 +556,18 @@ impl GuestSession {
         &self.diagnostics
     }
 
+    /// Configure the guest FS segment base before execution (M63).
+    /// Guest environment state only; host thread-local storage is never
+    /// consulted. Allows synthetic 0x67 guests to reach their image data.
+    pub fn set_guest_fs_base(&mut self, base: u64) {
+        self.cpu.set_fs_base(base);
+    }
+
+    /// Configure the guest GS segment base before execution (M63).
+    pub fn set_guest_gs_base(&mut self, base: u64) {
+        self.cpu.set_gs_base(base);
+    }
+
     /// Register guest-COM vtable slot addresses as HLE transition points
     /// (M40). This is an explicit host-side setup action — xHoly never
     /// infers a vtable from guest memory contents.
