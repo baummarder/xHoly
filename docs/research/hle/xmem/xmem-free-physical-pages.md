@@ -27,3 +27,11 @@ M52 spec: register with arity 2; accept `[Unsigned(count), Unsigned(addr)]`; wri
 
 ## 17. Required new evidence / sources
 None for the failure shim. Full success needs public numeric error codes and an xHoly PFN/MMU model. Source: the URL above (class A).
+
+## 18. M52 implementation result
+
+Implemented as a **PartiallyImplemented** failure-path shim with arity 2. The shim validates the argument shape and returns `HleValue::Boolean(false)`.
+
+Important refinement during implementation: the public declaration passes `NumberOfPages` **by value**, while the remarks describe it as being "set to" the released count. Writing through the first argument would guess a pointer semantic the documentation does not state. The shim therefore performs **no guest memory writes at all** and does not dereference either argument. This is more conservative than the M51 sketch and is documented in the registry evidence string.
+
+Tests: registry state/evidence, wrong arity, deterministic FALSE, no guest-buffer modification, guest-IAT execution with four imports and an ordered dispatch trace. A guest with a zero-size allocation produces a typed `HleFailure` rather than the success marker. Full release semantics remain unimplemented.

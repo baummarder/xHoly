@@ -27,3 +27,9 @@ M52 spec: arity 3; return `HleValue::Boolean(false)`; no guest writes; wrong ari
 
 ## 17. Required new evidence / sources
 None for failure shim. Full support needs flag values and reservation/MMU model. Source: the URL above (class A).
+
+## 18. M52 implementation result
+
+Implemented as a **PartiallyImplemented** failure-path shim with arity 3: three unsigned guest words are accepted and `HleValue::Boolean(false)` is returned, the documented mapping-failure result. Neither guest array is touched, no partial-success semantics are assumed, and no `GetLastError` value is invented (this API's page does not document one). Wrong arity produces a typed fault.
+
+Tests: registry state/evidence, wrong arity, FALSE return, guard-buffer immutability, repeated-call determinism, and a guest-IAT call in a four-import synthetic PE. Full scatter mapping remains unimplemented.

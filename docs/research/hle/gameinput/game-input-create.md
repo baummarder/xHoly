@@ -33,3 +33,13 @@ Is it a COM factory with evidenced IID/vtable, or only a factory shape? **It is 
 
 ## 17. Required new evidence / sources
 Microsoft-citable console import name/ordinal and version; statement that the public v0 header layout matches the console runtime; guest struct validation; real host input source. Respect the Microsoft Software License Terms in the GameInput repo before copying header text. Sources: the nine URLs above.
+
+## 18. M52 implementation gate — FAILED
+
+M52 evaluated the bounded v0 factory shim against its prerequisites and did **not** implement it.
+
+Decisive reason: the registry identity `gameinput.dll!GameInputCreate` (ordinal #1) rests on the third-party ScarlettX README. Per `evidence-model.md` §4, third-party reverse engineering is class C and "never a release". A guest-visible factory would therefore present an interface pointer under an unverified Xbox import identity — the same class of cross-module name guessing the project already rejected for `XInputGetState`. Public Microsoft material documents the *API* and its IIDs, but no public source verifies that a Gen9 title imports this DLL/ordinal.
+
+Secondary reasons: the target API version cannot be determined from class-A/B evidence; xHoly has no real host input source; only the `xh_vm.com.dll` infrastructure exists, which is explicitly not an Xbox COM ABI.
+
+**Decision:** `GameInputCreate` remains **Unsupported**. No factory stub, no IID registration and no guest-visible interface were added in M52. This is a gate failure, not an oversight. Re-evaluate only with a Microsoft-citable Gen9 import binding and version.

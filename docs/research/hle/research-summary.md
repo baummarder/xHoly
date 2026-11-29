@@ -117,3 +117,18 @@ No NDA-restricted page content, leaked SDK material or proprietary source code w
 ## 8. M52 eligibility note for `GameInputCreate`
 
 This is a conditional recommendation. If M52 policy requires class-A evidence for the exact console import name/ordinal before any guest-visible shim, `GameInputCreate` must be treated as `BLOCKED_INSUFFICIENT_EVIDENCE` and only the three XMem failure shims should be implemented. The dossier records both readings explicitly.
+
+## 9. M52 implementation outcomes
+
+| API | Research verdict | M52 outcome | Registry state after M52 |
+|---|---|---|---|
+| `XMemFreePhysicalPages` | READY_WITH_LIMITATIONS | Implemented: FALSE failure path, arity 2, no guest writes | PartiallyImplemented |
+| `XMemMapPhysicalPages` | READY_WITH_LIMITATIONS | Implemented: NULL failure path, arity 3, no guest writes | PartiallyImplemented |
+| `XMemMapPhysicalPagesScatter` | READY_WITH_LIMITATIONS | Implemented: FALSE failure path, arity 3, no guest writes | PartiallyImplemented |
+| `GameInputCreate` | READY_WITH_LIMITATIONS (conditional) | **Gate failed** — import identity is class C only; left blocked | Unsupported (unchanged) |
+
+`XMemFreePhysicalPages` was implemented more conservatively than the M51 sketch: because the public declaration passes `NumberOfPages` by value while the remarks describe setting it, no count write is attempted. This avoids inventing a pointer semantic.
+
+All 14 blocked entries were left untouched. Registry after M52: 7 modules / 24 entries — 2 Implemented, **7 PartiallyImplemented**, 2 Unsupported, **13 Unknown**. Progress is unchanged (partial failure paths earn no credit): HLE 85.0 %, overall 62.2 %.
+
+Guest integration: a new four-import synthetic PE32+ fixture exercises `XMemAlloc` followed by all three new APIs through real IAT slots, checks the ordered dispatch trace, the guest-visible results and the defined exit marker `0x4D52`. A failure variant (zero-size allocation) verifies typed `HleFailure` propagation.

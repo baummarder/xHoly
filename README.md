@@ -190,9 +190,9 @@ The Xbox compatibility registry currently contains **7 modules and 24 function e
 | State | Count | Meaning |
 |---|---:|---|
 | Implemented | 2 | full documented behaviour under xHoly's platform model |
-| PartiallyImplemented | 4 | documented, truthful failure paths only |
+| PartiallyImplemented | 7 | documented, truthful failure paths only |
 | Unsupported | 2 | known name, no implementable interface |
-| Unknown | 16 | evidence gate not passed |
+| Unknown | 13 | evidence gate not passed |
 
 Modules: `xam.xex`, `xgameruntime.dll`, `d3d12_xs.dll`, `xmem.dll`, `xg_xs.dll`, `gameinput.dll`, `msvcp140.dll`.
 
@@ -350,9 +350,9 @@ Bug reports should include the exact command, fixture or PE file, and an exporte
 | Xbox HLE modules | 7 |
 | API entries | 24 |
 | Implemented | 2 |
-| PartiallyImplemented | 4 |
+| PartiallyImplemented | 7 |
 | Unsupported | 2 |
-| Unknown | 16 |
+| Unknown | 13 |
 | Registered foundation implementations | 6 |
 | xHoly VM modules / services (not Xbox APIs) | 5 / 22 |
 | x86-64 interpreter unit tests | 45 |

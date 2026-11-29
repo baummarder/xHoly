@@ -4,17 +4,21 @@
 **Verification date:** 2026-11-29
 **Source of truth:** `src/core/hle/mod.rs::HleRegistry::with_known_entries()` (read directly, not from milestone reports)
 
-## 1. Registry tally (unchanged in M51)
+## 1. Registry tally
+
+At M51 (research baseline): 2 Implemented / 4 Partial / 2 Unsupported / 16 Unknown.
+
+After M52 implementation:
 
 | State | Count |
 |---|---:|
 | Implemented | 2 |
-| PartiallyImplemented | 4 |
+| PartiallyImplemented | 7 |
 | Unsupported | 2 |
-| Unknown | 16 |
+| Unknown | 13 |
 | **Total** | **24** across 7 modules |
 
-**Research scope = 2 Unsupported + 16 Unknown = 18 entries.**
+Three entries moved from Unknown to PartiallyImplemented in M52 (the documented XMem physical-page failure paths). No entry became Implemented. **M51 research scope = 2 Unsupported + 16 Unknown = 18 entries.**
 
 ## 2. Complete research checklist
 

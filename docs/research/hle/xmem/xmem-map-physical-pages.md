@@ -27,3 +27,9 @@ M52 spec: arity 3; accept three unsigned words; return `HleValue::Null`; never w
 
 ## 17. Required new evidence / sources
 None for failure shim. Full support needs released flag values and a reservation/MMU model. Source: the URL above (class A).
+
+## 18. M52 implementation result
+
+Implemented as a **PartiallyImplemented** failure-path shim with arity 3: three unsigned guest words are accepted and `HleValue::Null` is returned, exactly the documented mapping-failure result. No flags are decoded, no PFN array is read, and no guest memory is written. Wrong arity produces a typed `HleFault::InvalidArgument`.
+
+Tests: registry state/evidence, wrong arity, NULL return, guard-buffer immutability, repeated-call determinism, and a guest-IAT call in a four-import synthetic PE. Full mapping semantics, reservations, PFNs and cache attributes remain unimplemented.
