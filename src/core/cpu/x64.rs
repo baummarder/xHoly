@@ -25,6 +25,7 @@
 //! | Integer ALU | `ADD OR AND SUB XOR CMP` via `83 /n imm8`, `81 /n imm32`, `01/09/21/29/31/39` (r/m ← r), `03/0B/23/2B/33/3B` (r ← r/m) |
 //! | Carry ALU (M43) | `ADC` (`83/81 /2`, `11`, `13`), `SBB` (`83/81 /3`, `19`, `1B`); 32/64-bit, all six arithmetic flags |
 //! | Compare | `TEST r/m, r` (`85`) |
+//! | M48 integer | `NOT` (`F7 /2`), `NEG` (`F7 /3`), `IMUL` (`6B /r ib`, `69 /r id`, `0F AF /r`), `CMOVcc` (`0F 40..4F /r`), `XCHG r/m, r` (`87 /r`), `CBW/CWDE/CDQE` (`98`), `CWD/CDQ/CQO` (`99`) |
 //! | Shifts (M42) | `SHL r/m, imm8` (`C1 /4`), `SHR r/m, imm8` (`C1 /5`), by 1 (`D1 /4,/5`) and by CL (`D3 /4,/5`); 32/64-bit, Intel count masking |
 //! | Branches | `JMP rel8/rel32` (`EB`, `E9`), `Jcc rel8/rel32` (`70..7F`, `0F 80..8F`), `JRCXZ` (`E3`), `LOOP/LOOPE/LOOPNE` (`E2/E1/E0`), `CALL rel32` (`E8`), `CALL r/m64` (`FF /2`) |
 //! | Stack | `PUSH r64` (`50+r`), `POP r64` (`58+r`), `RET` (`C3`) |
@@ -32,8 +33,8 @@
 //!
 //! Addressing modes: register, `[reg]`, `[reg+disp8/32]`, SIB
 //! (`[reg+index*scale+disp]`) and RIP-relative. Byte/word operands,
-//! SAR (`/7`), `LEA`, `INT`/`INT3` and far jumps are **not** implemented
-//! and fault explicitly.
+//! SAR (`/7`), `INT`/`INT3` and far jumps are **not** implemented and fault
+//! explicitly. `LEA` is implemented (`8D /r`) and does not access memory.
 //!
 //! # Flags
 //!
@@ -1047,7 +1048,7 @@ impl X64Cpu {
                             Err(flow) => return flow,
                         };
                         match self.condition(second - 0x80) {
-                            None => illegal(start, opcode, "parity flag is not modelled"),
+                            None => illegal(start, opcode, "unsupported Jcc condition code"),
                             Some(true) => Flow::Jump(cur.rip.wrapping_add(rel as i32 as u64)),
                             Some(false) => Flow::Next,
                         }
@@ -1098,7 +1099,9 @@ impl X64Cpu {
                             Err(flow) => return flow,
                         };
                         let value = match self.condition(second - 0x90) {
-                            None => return illegal(start, second, "parity flag is not modelled"),
+                            None => {
+                                return illegal(start, second, "unsupported SETcc condition code")
+                            }
                             Some(true) => 1,
                             Some(false) => 0,
                         };
@@ -1107,8 +1110,160 @@ impl X64Cpu {
                             Err(fault) => Flow::Fault(fault),
                         }
                     }
+                    // CMOVcc r, r/m — conditional move, no flags (M48.1).
+                    // The destination is architecturally a register.
+                    0x40..=0x4F => {
+                        let (reg_field, target) = match self.decode_target(mem, cur, rex) {
+                            Ok(v) => v,
+                            Err(flow) => return flow,
+                        };
+                        if !matches!(target, Target::Reg(_)) {
+                            return illegal(start, second, "CMOVcc destination must be a register");
+                        }
+                        let take = match self.condition(second - 0x40) {
+                            None => return illegal(start, second, "unsupported CMOVcc condition"),
+                            Some(v) => v,
+                        };
+                        if take {
+                            let source = match self.read_target(mem, target, cur.rip, start, width)
+                            {
+                                Ok(v) => v,
+                                Err(fault) => return Flow::Fault(fault),
+                            };
+                            self.regs[reg_field as usize] = source;
+                        }
+                        Flow::Next
+                    }
+                    // IMUL r, r/m — two-operand signed multiply (M48.1).
+                    0xAF => {
+                        let (reg_field, target) = match self.decode_target(mem, cur, rex) {
+                            Ok(v) => v,
+                            Err(flow) => return flow,
+                        };
+                        let lhs = self.regs[reg_field as usize];
+                        let rhs = match self.read_target(mem, target, cur.rip, start, width) {
+                            Ok(v) => v,
+                            Err(fault) => return Flow::Fault(fault),
+                        };
+                        self.regs[reg_field as usize] = self.imul(lhs, rhs, width);
+                        Flow::Next
+                    }
                     _ => illegal(start, second, "unsupported two-byte opcode"),
                 }
+            }
+            // XCHG r/m, r — exchange with no flag changes (M48.1).
+            0x87 => {
+                let (reg_field, target) = match self.decode_target(mem, cur, rex) {
+                    Ok(v) => v,
+                    Err(flow) => return flow,
+                };
+                // Read both operands before either write so /0 with the
+                // same register on both sides stays correct.
+                let other = match self.read_target(mem, target, cur.rip, start, width) {
+                    Ok(v) => v,
+                    Err(fault) => return Flow::Fault(fault),
+                };
+                let register = self.regs[reg_field as usize];
+                if let Err(fault) = self.write_target(mem, target, cur.rip, start, width, register)
+                {
+                    return Flow::Fault(fault);
+                }
+                if let Err(fault) = self.write_target(
+                    mem,
+                    Target::Reg(reg_field as usize),
+                    cur.rip,
+                    start,
+                    width,
+                    other,
+                ) {
+                    return Flow::Fault(fault);
+                }
+                Flow::Next
+            }
+            // IMUL r, r/m, imm8|imm32 — three-operand signed multiply
+            // (M48.1). Only CF/OF change; other flags stay deterministic.
+            0x6B | 0x69 => {
+                let (reg_field, target) = match self.decode_target(mem, cur, rex) {
+                    Ok(v) => v,
+                    Err(flow) => return flow,
+                };
+                let source = match self.read_target(mem, target, cur.rip, start, width) {
+                    Ok(v) => v,
+                    Err(fault) => return Flow::Fault(fault),
+                };
+                let immediate = if opcode == 0x6B {
+                    match fetch_u8(mem, cur) {
+                        Ok(v) => v as i8 as i64 as u64,
+                        Err(flow) => return flow,
+                    }
+                } else {
+                    match fetch_u32(mem, cur) {
+                        Ok(v) => v as i32 as i64 as u64,
+                        Err(flow) => return flow,
+                    }
+                };
+                self.regs[reg_field as usize] = self.imul(source, immediate, width);
+                Flow::Next
+            }
+            // Group 3: NOT /2 and NEG /3 (M48.1). Other group-3 operations
+            // remain unsupported and fault explicitly.
+            0xF7 => {
+                let (reg_field, target) = match self.decode_target(mem, cur, rex) {
+                    Ok(v) => v,
+                    Err(flow) => return flow,
+                };
+                let old = match self.read_target(mem, target, cur.rip, start, width) {
+                    Ok(v) => v,
+                    Err(fault) => return Flow::Fault(fault),
+                };
+                let result = match reg_field {
+                    // NOT: bitwise complement, no flags.
+                    2 => !old & mask,
+                    // NEG: 0 - old using the existing SUB flag path, which
+                    // defines CF, PF, AF, ZF, SF and OF exactly as required.
+                    3 => match self.alu(5, 0, old, width) {
+                        Some(v) => v,
+                        None => return illegal(start, opcode, "unsupported NEG encoding"),
+                    },
+                    _ => {
+                        return illegal(
+                            start,
+                            opcode,
+                            "group 3: only /2 NOT and /3 NEG are implemented",
+                        )
+                    }
+                };
+                match self.write_target(mem, target, cur.rip, start, width, result) {
+                    Ok(()) => Flow::Next,
+                    Err(fault) => Flow::Fault(fault),
+                }
+            }
+            // CBW/CWDE/CDQE — sign-extend AL or EAX into AX/EAX/RAX.
+            0x98 => {
+                let rax = self.regs[reg::RAX];
+                self.regs[reg::RAX] = if width == 8 {
+                    (rax as u32 as i32 as i64) as u64
+                } else {
+                    (rax as u8 as i8 as i64) as u64 & u32::MAX as u64
+                };
+                Flow::Next
+            }
+            // CWD/CDQ/CQO — sign-extend AX/EAX/RAX into DX/EDX/RDX.
+            0x99 => {
+                let rax = self.regs[reg::RAX];
+                let sign = if width == 8 {
+                    if rax & (1u64 << 63) != 0 {
+                        u64::MAX
+                    } else {
+                        0
+                    }
+                } else if rax as u32 & (1u32 << 31) != 0 {
+                    u32::MAX as u64
+                } else {
+                    0
+                };
+                self.regs[reg::RDX] = sign;
+                Flow::Next
             }
             // Group 5: INC /0, DEC /1, CALL /2.
             0xFF => {
@@ -1585,6 +1740,36 @@ impl X64Cpu {
     /// to `width`.
     fn alu(&mut self, index: u8, a: u64, b: u64, width: u8) -> Option<u64> {
         self.alu_carry(index, a, b, width, 0)
+    }
+
+    /// Signed integer multiply with architecturally defined CF/OF.
+    ///
+    /// The other arithmetic flags are undefined for IMUL in the Intel SDM;
+    /// xHoly leaves them unchanged so the result is deterministic. The
+    /// full product is computed in `i128`, so both 32x32->64 and
+    /// 64x64->128 cases are exact (M48.1).
+    fn imul(&mut self, a: u64, b: u64, width: u8) -> u64 {
+        let (mask, sa, sb) = if width == 8 {
+            (u64::MAX, a as i64 as i128, b as i64 as i128)
+        } else {
+            (
+                u32::MAX as u64,
+                (a as u32 as i32) as i128,
+                (b as u32 as i32) as i128,
+            )
+        };
+        let full = sa * sb;
+        let fits = if width == 8 {
+            full >= i64::MIN as i128 && full <= i64::MAX as i128
+        } else {
+            full >= i32::MIN as i128 && full <= i32::MAX as i128
+        };
+        let mut flags = self.rflags & !(FLAG_CF | FLAG_OF);
+        if !fits {
+            flags |= FLAG_CF | FLAG_OF;
+        }
+        self.rflags = flags;
+        (full as u64) & mask
     }
 
     /// `alu` with an explicit carry-in (M43: ADC/SBB).
@@ -2367,5 +2552,136 @@ mod tests {
         cpu.halted = true;
         assert_eq!(cpu.step(&mut mem), StepOutcome::Halted);
         assert_eq!(cpu.instructions, 0);
+    }
+
+    // --- M48.1: newly decoded integer instructions -----------------------
+
+    #[test]
+    fn not_and_neg_use_the_documented_group_three_encodings() {
+        // mov eax, 0x0F ; not eax ; neg eax
+        let code = [0xB8, 0x0F, 0, 0, 0, 0xF7, 0xD0, 0xF7, 0xD8];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 6);
+        // NOT: ~0x0F = 0xFFFFFFF0; NEG(0xFFFFFFF0) = 0x10.
+        assert_eq!(cpu.regs[reg::RAX], 0x10);
+        assert_ne!(cpu.rflags & FLAG_CF, 0, "NEG of a non-zero operand sets CF");
+        assert_eq!(cpu.rflags & FLAG_ZF, 0);
+    }
+
+    #[test]
+    fn neg_min_int_sets_overflow() {
+        // mov eax, 0x80000000 ; neg eax
+        let code = [0xB8, 0, 0, 0, 0x80, 0xF7, 0xD8];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 5);
+        assert_eq!(cpu.regs[reg::RAX], 0x8000_0000);
+        assert_ne!(cpu.rflags & FLAG_OF, 0);
+        assert_ne!(cpu.rflags & FLAG_CF, 0);
+    }
+
+    #[test]
+    fn neg_in_64_bit_mode_uses_the_full_width() {
+        // mov rax, 3 ; neg rax
+        let code = [0x48, 0xB8, 3, 0, 0, 0, 0, 0, 0, 0, 0x48, 0xF7, 0xD8];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 5);
+        assert_eq!(cpu.regs[reg::RAX], u64::MAX - 2);
+    }
+
+    #[test]
+    fn not_leaves_every_flag_unchanged() {
+        // mov eax, 5 ; cmp eax, 5 (ZF=1, CF=0) ; not eax
+        let code = [0xB8, 5, 0, 0, 0, 0x83, 0xF8, 5, 0xF7, 0xD0];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 4);
+        let flags = cpu.rflags;
+        assert_ne!(flags & FLAG_ZF, 0);
+        assert_eq!(cpu.regs[reg::RAX], u32::MAX as u64 - 5);
+        assert_eq!(cpu.rflags, flags, "NOT must not modify RFLAGS");
+    }
+
+    #[test]
+    fn imul_three_operand_sign_extends_the_immediate() {
+        // mov eax, 7 ; imul eax, eax, -3
+        let code = [0xB8, 7, 0, 0, 0, 0x6B, 0xC0, 0xFD];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 5);
+        assert_eq!(cpu.regs[reg::RAX], (-21i32) as u32 as u64);
+        assert_eq!(cpu.rflags & FLAG_CF, 0, "7 * -3 fits in 32 bits");
+    }
+
+    #[test]
+    fn imul_two_operand_sets_cf_and_of_on_truncation() {
+        // mov eax, 0x7FFFFFFF ; mov ecx, 2 ; imul eax, ecx
+        let code = [
+            0xB8, 0xFF, 0xFF, 0xFF, 0x7F, 0xB9, 2, 0, 0, 0, 0x0F, 0xAF, 0xC1,
+        ];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 6);
+        assert_eq!(cpu.regs[reg::RAX], 0xFFFF_FFFE);
+        assert_ne!(cpu.rflags & FLAG_CF, 0);
+        assert_ne!(cpu.rflags & FLAG_OF, 0);
+    }
+
+    #[test]
+    fn cmovcc_uses_condition_without_touching_flags() {
+        // mov eax,5 ; cmp eax,5 (ZF=1) ; mov ecx,42 ; cmovz eax,ecx
+        let code = [
+            0xB8, 5, 0, 0, 0, 0x83, 0xF8, 5, 0xB9, 42, 0, 0, 0, 0x0F, 0x44, 0xC1,
+        ];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 6);
+        let flags = cpu.rflags;
+        assert_eq!(cpu.regs[reg::RAX], 42);
+        assert_ne!(flags & FLAG_ZF, 0);
+        assert_eq!(cpu.rflags, flags, "CMOVcc must not modify RFLAGS");
+    }
+
+    #[test]
+    fn cmovcc_not_taken_keeps_the_destination() {
+        // mov eax,5 ; cmp eax,5 (ZF=1) ; mov ecx,42 ; cmovnz eax,ecx
+        let code = [
+            0xB8, 5, 0, 0, 0, 0x83, 0xF8, 5, 0xB9, 42, 0, 0, 0, 0x0F, 0x45, 0xC1,
+        ];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 6);
+        assert_eq!(cpu.regs[reg::RAX], 5);
+    }
+
+    #[test]
+    fn xchg_exchanges_registers_without_flags() {
+        // mov eax,1 ; mov ecx,2 ; xchg eax,ecx
+        let code = [0xB8, 1, 0, 0, 0, 0xB9, 2, 0, 0, 0, 0x87, 0xC1];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 5);
+        assert_eq!(cpu.regs[reg::RAX], 2);
+        assert_eq!(cpu.regs[reg::RCX], 1);
+        assert_eq!(cpu.rflags, FLAG_RESERVED, "XCHG must not modify RFLAGS");
+    }
+
+    #[test]
+    fn sign_extension_instructions_use_the_documented_widths() {
+        // mov eax,0x80 (AL=0x80) ; cbw/cwde -> eax = 0xFFFFFF80
+        let c1 = [0xB8, 0x80, 0, 0, 0, 0x98];
+        let (mut cpu, mut mem) = machine(&c1);
+        run(&mut cpu, &mut mem, 4);
+        assert_eq!(cpu.regs[reg::RAX], 0xFFFF_FF80);
+
+        // mov eax,0x80000000 ; cdq -> edx = 0xFFFFFFFF
+        let c2 = [0xB8, 0, 0, 0, 0x80, 0x99];
+        let (mut cpu, mut mem) = machine(&c2);
+        run(&mut cpu, &mut mem, 4);
+        assert_eq!(cpu.regs[reg::RDX], u32::MAX as u64);
+    }
+
+    #[test]
+    fn unimplemented_group_three_subops_still_fault() {
+        // mov eax,1 ; mul eax (F7 /4) must remain an explicit fault.
+        let (mut cpu, mut mem) = machine(&[0xB8, 1, 0, 0, 0, 0xF7, 0xE0]);
+        let outcomes = run(&mut cpu, &mut mem, 5);
+        assert!(matches!(
+            outcomes.last(),
+            Some(StepOutcome::Fault(CpuFault::IllegalInstruction { .. }))
+        ));
     }
 }

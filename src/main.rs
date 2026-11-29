@@ -28,6 +28,11 @@ struct Args {
     #[arg(long, value_name = "PATH", requires = "trace")]
     trace_out: Option<std::path::PathBuf>,
 
+    /// Write a versioned `.xholy-trace.json` that the GUI trace viewer can
+    /// open. Unlike `--json`, this preserves the schema tag and version.
+    #[arg(long, value_name = "PATH", requires = "trace")]
+    trace_file_out: Option<std::path::PathBuf>,
+
     /// Load a previously exported `.xholy-trace.json` into the GUI trace viewer.
     /// Works with --gui, --gui-headless and --gui-tui; never executes the file.
     #[arg(long, value_name = "PATH")]
@@ -276,6 +281,26 @@ fn main() {
             }
         } else {
             print!("{rendered}");
+        }
+        if let Some(file_path) = args.trace_file_out.as_deref() {
+            // GUI-importable document. Step records are not collected on
+            // this CLI path; the report events are complete and the empty
+            // step prefix is valid for schema v2.
+            match xholy::core::pipeline::trace::export_trace_file(&report, Vec::new()) {
+                Ok(text) => {
+                    if let Err(e) = std::fs::write(file_path, text.as_bytes()) {
+                        eprintln!(
+                            "xHoly: cannot write trace file to {}: {e}",
+                            file_path.display()
+                        );
+                        std::process::exit(1);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("xHoly: cannot export trace file: {e}");
+                    std::process::exit(1);
+                }
+            }
         }
         return;
     }
