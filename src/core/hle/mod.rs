@@ -42,6 +42,17 @@ impl ImplementationState {
     }
 }
 
+/// Knowledge state of an HLE ABI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AbiKnowledge {
+    /// ABI is not verified.
+    #[default]
+    Unknown,
+    /// ABI is verified and documented.
+    Verified,
+}
+
 /// Metadata for one imported module (DLL).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModuleMeta {
@@ -66,6 +77,9 @@ pub struct FunctionMeta {
     pub state: ImplementationState,
     /// Evidence for the state; empty only for `Unknown`.
     pub evidence: String,
+    /// ABI knowledge state.
+    #[serde(default)]
+    pub abi: AbiKnowledge,
 }
 
 /// A modular, data-only HLE registry.
@@ -137,12 +151,14 @@ impl HleRegistry {
                 name: "XamUserGetSigninState".into(),
                 state: ImplementationState::Unknown,
                 evidence: "Xbox 360 XAM ordinal 0x210 (Xenia table); no verified Series X|S signature (ADR 0001)".into(),
+            abi: AbiKnowledge::Unknown,
             },
             FunctionMeta {
                 module: "xam.xex".into(),
                 name: "XamInputGetState".into(),
                 state: ImplementationState::Unknown,
                 evidence: "Xbox 360 XAM ordinal 0x191 (Xenia table); no verified Series X|S signature (ADR 0001)".into(),
+            abi: AbiKnowledge::Unknown,
             },
             // --- xmem.dll -------------------------------------------------
             FunctionMeta {
@@ -150,90 +166,105 @@ impl HleRegistry {
                 name: "XMemAlloc".into(),
                 state: ImplementationState::PartiallyImplemented,
                 evidence: "two-argument call shape (size, ULONGLONG attributes) shown in the public GDK XDSP overview on docs.xbox.com and in microsoft/DirectXTex (MIT); src/core/hle/xmem.rs allocates guest memory but does not decode attributes".into(),
+            abi: AbiKnowledge::Verified,
             },
             FunctionMeta {
                 module: "xmem.dll".into(),
                 name: "XMemFree".into(),
                 state: ImplementationState::PartiallyImplemented,
                 evidence: "called as XMemFree(pointer, attributes) in microsoft/DirectXTex (MIT); src/core/hle/xmem.rs frees guest allocations but does not decode attributes".into(),
+            abi: AbiKnowledge::Verified,
             },
             FunctionMeta {
                 module: "xmem.dll".into(),
                 name: "XMemAllocDefault".into(),
                 state: ImplementationState::Unknown,
                 evidence: "no public interface documentation found; GDK reference pages are access-restricted".into(),
+            abi: AbiKnowledge::Unknown,
             },
             FunctionMeta {
                 module: "xmem.dll".into(),
                 name: "XMemFreeDefault".into(),
                 state: ImplementationState::Unknown,
                 evidence: "no public interface documentation found; GDK reference pages are access-restricted".into(),
+            abi: AbiKnowledge::Unknown,
             },
             FunctionMeta {
                 module: "xmem.dll".into(),
                 name: "XMemVirtualAlloc".into(),
                 state: ImplementationState::Unknown,
                 evidence: "public GDK memory page describes the contract (VirtualAlloc-like plus an XMemFlags field) but publishes no parameter list or flag values".into(),
+            abi: AbiKnowledge::Unknown,
             },
             FunctionMeta {
                 module: "xmem.dll".into(),
                 name: "XMemAllocatePhysicalPages".into(),
                 state: ImplementationState::Unknown,
                 evidence: "public GDK memory page describes 64 KiB physical-page semantics but publishes no signature".into(),
+            abi: AbiKnowledge::Unknown,
             },
             FunctionMeta {
                 module: "xmem.dll".into(),
                 name: "XMemFreePhysicalPages".into(),
                 state: ImplementationState::PartiallyImplemented,
                 evidence: "docs.xbox.com/reference/system/xmem/functions/xmemfreephysicalpages: public BOOL(ULONG_PTR, PULONG_PTR) with Xbox One + Series support and a documented FALSE failure path; xHoly has no Xbox physical pages so FALSE is truthful. The by-value declaration conflicts with the remark about setting the count, so no count write is attempted; success path not implemented".into(),
+            abi: AbiKnowledge::Verified,
             },
             FunctionMeta {
                 module: "xmem.dll".into(),
                 name: "XMemMapPhysicalPages".into(),
                 state: ImplementationState::PartiallyImplemented,
                 evidence: "docs.xbox.com/reference/system/xmem/functions/xmemmapphysicalpages: public PVOID(PVOID, ULONG_PTR, PULONG_PTR) with Xbox One + Series support and NULL on mapping failure; xHoly has no Xbox reservations/PFNs/MMU so NULL is truthful, success path not implemented".into(),
+            abi: AbiKnowledge::Verified,
             },
             FunctionMeta {
                 module: "xmem.dll".into(),
                 name: "XMemMapPhysicalPagesScatter".into(),
                 state: ImplementationState::PartiallyImplemented,
                 evidence: "docs.xbox.com/reference/system/xmem/functions/xmemmapphysicalpagesscatter: public BOOL(PVOID*, ULONG_PTR, PULONG_PTR) with Xbox One + Series support and FALSE on mapping failure; xHoly has no Xbox reservations/PFNs/MMU so FALSE is truthful, no GetLastError invented, success path not implemented".into(),
+            abi: AbiKnowledge::Verified,
             },
             FunctionMeta {
                 module: "xmem.dll".into(),
                 name: "XMemTransferMemory".into(),
                 state: ImplementationState::Unknown,
                 evidence: "no public documentation found for the Gen9 interface".into(),
+            abi: AbiKnowledge::Unknown,
             },
             FunctionMeta {
                 module: "xmem.dll".into(),
                 name: "XMemGetWorkingSetStatistics".into(),
                 state: ImplementationState::Unknown,
                 evidence: "public GDK memory page describes the role (in-use footprint query) but publishes no signature".into(),
+            abi: AbiKnowledge::Unknown,
             },
             FunctionMeta {
                 module: "xmem.dll".into(),
                 name: "XMemIsToolsMemAvailable".into(),
                 state: ImplementationState::Implemented,
                 evidence: "docs.xbox.com/reference/system/xmem/functions/xmemistoolsmemavailable: public BOOL XMemIsToolsMemAvailable() with no parameters, TRUE only in profiling mode, supported on Xbox One family and Xbox Series consoles; xHoly has no profiling mode so FALSE is the truthful result".into(),
+            abi: AbiKnowledge::Verified,
             },
             FunctionMeta {
                 module: "xmem.dll".into(),
                 name: "XMemGetTitleHeap".into(),
                 state: ImplementationState::Implemented,
                 evidence: "docs.xbox.com/reference/system/xmem/functions/xmemgettitleheap: public PVOID XMemGetTitleHeap() with no parameters, NULL when no title heap was allocated from the title partition, supported on Xbox One family and Xbox Series consoles; xHoly has no Xbox title partition or HeapAlloc-backed title heap (its GuestHeap is xHoly-owned infrastructure), so NULL is the truthful result".into(),
+            abi: AbiKnowledge::Verified,
             },
             FunctionMeta {
                 module: "xmem.dll".into(),
                 name: "XMemGetWin32HeapStatistics".into(),
                 state: ImplementationState::PartiallyImplemented,
                 evidence: "docs.xbox.com/reference/system/xmem/functions/xmemgetwin32heapstatistics and structs/win32_heap_statistics: public BOOL(HANDLE, PWIN32_HEAP_STATISTICS) with a fully public result layout, Xbox One + Series; xHoly has no Xbox Win32 heap objects so the documented FALSE path is truthful, but populating real statistics is not implemented".into(),
+            abi: AbiKnowledge::Verified,
             },
             FunctionMeta {
                 module: "xmem.dll".into(),
                 name: "XMemGetWin32HeapName".into(),
                 state: ImplementationState::PartiallyImplemented,
                 evidence: "docs.xbox.com/reference/system/xmem/functions/xmemgetwin32heapname: public BOOL(HANDLE, PSTR, SIZE_T, PSIZE_T), Xbox One + Series; xHoly has no Xbox Win32 heap objects so FALSE is truthful, but names and GetLastError extended errors are not implemented".into(),
+            abi: AbiKnowledge::Verified,
             },
             // --- xg_xs.dll ------------------------------------------------
             FunctionMeta {
@@ -241,12 +272,14 @@ impl HleRegistry {
                 name: "XGCreateTextureComputer".into(),
                 state: ImplementationState::Unknown,
                 evidence: "no public documentation for this exact symbol (Microsoft samples use XGCreateTexture2DComputer); third-party reverse-engineering sources disagree on the interface".into(),
+            abi: AbiKnowledge::Unknown,
             },
             FunctionMeta {
                 module: "xg_xs.dll".into(),
                 name: "XGSuggestSwizzleMode".into(),
                 state: ImplementationState::Unknown,
                 evidence: "no public documentation for this exact symbol (Microsoft samples use XGComputeOptimalSwizzleMode); third-party reverse-engineering sources disagree on the interface".into(),
+            abi: AbiKnowledge::Unknown,
             },
             // --- d3d12_xs.dll ---------------------------------------------
             FunctionMeta {
@@ -254,30 +287,35 @@ impl HleRegistry {
                 name: "D3D12XboxCreateDevice".into(),
                 state: ImplementationState::Unknown,
                 evidence: "signature exists only in the access-restricted GDK header d3d12_xs.h; no public documentation found".into(),
+            abi: AbiKnowledge::Unknown,
             },
             FunctionMeta {
                 module: "d3d12_xs.dll".into(),
                 name: "D3D12ConfigureVirtualMemoryX".into(),
                 state: ImplementationState::Unknown,
                 evidence: "no public documentation found for the Gen9 interface".into(),
+            abi: AbiKnowledge::Unknown,
             },
             FunctionMeta {
                 module: "d3d12_xs.dll".into(),
                 name: "D3D12SerializeVersionedRootSignature".into(),
                 state: ImplementationState::Unknown,
                 evidence: "a same-named PC D3D12 API is publicly documented, but equivalence of the d3d12_xs.dll export is unverified".into(),
+            abi: AbiKnowledge::Unknown,
             },
             FunctionMeta {
                 module: "d3d12_xs.dll".into(),
                 name: "D3D12CreateDevice".into(),
                 state: ImplementationState::Unsupported,
                 evidence: "public PC D3D12 API name; xHoly has no guest device shim (see src/core/hle/graphics.rs)".into(),
+            abi: AbiKnowledge::Unknown,
             },
             FunctionMeta {
                 module: "gameinput.dll".into(),
                 name: "GameInputCreate".into(),
                 state: ImplementationState::Unsupported,
                 evidence: "ScarlettX README (verified ordinal #1); xHoly has no shim".into(),
+            abi: AbiKnowledge::Unknown,
             },
         ];
         Self { modules, functions }
@@ -356,6 +394,7 @@ impl HleRegistry {
                 name: (*name).into(),
                 state: ImplementationState::Implemented,
                 evidence: VM_EVIDENCE.into(),
+                abi: AbiKnowledge::Verified,
             })
             .collect();
         Self { modules, functions }

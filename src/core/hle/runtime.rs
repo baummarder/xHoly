@@ -1383,6 +1383,7 @@ mod tests {
             name: "XMemGhost".into(),
             state: ImplementationState::Implemented,
             evidence: "test-only entry".into(),
+            abi: super::super::AbiKnowledge::Unknown,
         });
         let mut rt = HleRuntime::new(registry);
         let result = rt.dispatch("xmem.dll", "XMemGhost", &[]);
