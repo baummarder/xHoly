@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="440" viewBox="0 0 1100 440" role="img" aria-label="HLE registry resolver dispatcher pipeline">
+  <title>HLE architecture</title>
+  <style>
+    .bg{fill:#0d1117}.b{fill:#132b1e;stroke:#2ea043;stroke-width:1.5;rx:9}
+    .n{fill:#1c2128;stroke:#3d444d;stroke-width:1.5;rx:9}
+    .t{fill:#e6edf3;font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:14px;font-weight:600}
+    .s{fill:#9198a1;font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:11px}
+    .g{fill:#7ee787;font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:13px;font-weight:700}
+    .l{stroke:#2ea043;stroke-width:2;fill:none;marker-end:url(#a)}
+  </style>
+  <defs><marker id="a" markerWidth="9" markerHeight="9" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L8,3 z" fill="#2ea043"/></marker></defs>
+  <rect class="bg" width="1100" height="440"/>
+  <text class="g" x="32" y="38">HLE / ONE REGISTRY · ONE RESOLVER · ONE DISPATCHER</text>
+
+  <rect class="n" x="32" y="80" width="226" height="80"/><text class="t" x="50" y="108">Guest IAT slot</text><text class="s" x="50" y="130">module + symbol from PE</text>
+  <rect class="b" x="290" y="80" width="226" height="80"/><text class="t" x="308" y="108">Registry</text><text class="s" x="308" y="130">7 modules · 24 entries</text>
+  <rect class="b" x="548" y="80" width="226" height="80"/><text class="t" x="566" y="108">Resolver</text><text class="s" x="566" y="130">A/B/C/D evidence policy</text>
+  <rect class="b" x="806" y="80" width="262" height="80"/><text class="t" x="824" y="108">Dispatcher</text><text class="s" x="824" y="130">arity · typed faults · trace</text>
+  <path class="l" d="M258 120 H290"/><path class="l" d="M516 120 H548"/><path class="l" d="M774 120 H806"/>
+
+  <rect class="b" x="32" y="210" width="250" height="90"/><text class="t" x="50" y="238">Implemented (2)</text><text class="s" x="50" y="258">public class-A queries</text><text class="s" x="50" y="278">truthful FALSE / NULL</text>
+  <rect class="n" x="306" y="210" width="250" height="90"/><text class="t" x="324" y="238">Partial (4)</text><text class="s" x="324" y="258">documented failure paths</text><text class="s" x="324" y="278">no fabricated success</text>
+  <rect class="n" x="580" y="210" width="226" height="90"/><text class="t" x="598" y="238">Unsupported (2)</text><text class="s" x="598" y="258">no verified interface</text>
+  <rect class="n" x="830" y="210" width="238" height="90"/><text class="t" x="848" y="238">Unknown (16)</text><text class="s" x="848" y="258">evidence gate not passed</text>
+
+  <rect class="n" x="32" y="340" width="1036" height="78"/>
+  <text class="s" x="52" y="366">Class A/B may permit implementation · Class C (third-party RE or Windows analogy) never does · Class D (NDA/incomplete) never does</text>
+  <text class="s" x="52" y="390">No API is promoted to improve a percentage. xHoly VM services are a separate namespace and are never counted as Xbox APIs.</text>
+</svg>

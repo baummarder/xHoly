@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="400" viewBox="0 0 1180 400" role="img" aria-label="Synthetic guest lifecycle test flow">
+  <title>Synthetic guest lifecycle</title>
+  <style>
+    .bg{fill:#0d1117}.b{fill:#132b1e;stroke:#2ea043;stroke-width:1.5;rx:9}
+    .n{fill:#1c2128;stroke:#3d444d;stroke-width:1.5;rx:9}
+    .e{fill:#2a1d1d;stroke:#a44848;stroke-width:1.5;rx:9}
+    .t{fill:#e6edf3;font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:13px;font-weight:600}
+    .s{fill:#9198a1;font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:11px}
+    .g{fill:#7ee787;font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:13px;font-weight:700}
+    .l{stroke:#2ea043;stroke-width:2;fill:none;marker-end:url(#a)}
+    .r{stroke:#a44848;stroke-width:2;fill:none;marker-end:url(#b)}
+  </style>
+  <defs>
+    <marker id="a" markerWidth="9" markerHeight="9" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L8,3 z" fill="#2ea043"/></marker>
+    <marker id="b" markerWidth="9" markerHeight="9" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L8,3 z" fill="#a44848"/></marker>
+  </defs>
+  <rect class="bg" width="1180" height="400"/>
+  <text class="g" x="32" y="38">SYNTHETIC GUEST / M49 LIFECYCLE</text>
+  <text class="s" x="32" y="60">Three IAT imports: XMemAlloc (2 args) · XMemIsToolsMemAvailable (0 args) · XMemFree (2 args)</text>
+
+  <rect class="b" x="32" y="92" width="132" height="70"/><text class="t" x="48" y="118">1. Allocate</text><text class="s" x="48" y="138">64 bytes</text>
+  <rect class="n" x="180" y="92" width="132" height="70"/><text class="t" x="196" y="118">2. Write</text><text class="s" x="196" y="138">marker 0x22</text>
+  <rect class="n" x="328" y="92" width="132" height="70"/><text class="t" x="344" y="118">3. Read</text><text class="s" x="344" y="138">via GuestSpace</text>
+  <rect class="n" x="476" y="92" width="132" height="70"/><text class="t" x="492" y="118">4. Compare</text><text class="s" x="492" y="138">CMP + JNE</text>
+  <rect class="b" x="624" y="92" width="132" height="70"/><text class="t" x="640" y="118">5. Query</text><text class="s" x="640" y="138">expect FALSE</text>
+  <rect class="b" x="772" y="92" width="132" height="70"/><text class="t" x="788" y="118">6. Free</text><text class="s" x="788" y="138">exact base ptr</text>
+  <rect class="b" x="920" y="92" width="132" height="70"/><text class="t" x="936" y="118">7. Exit</text><text class="s" x="936" y="138">RAX = 0x4D39</text>
+  <rect class="e" x="1060" y="92" width="92" height="70"/><text class="t" x="1074" y="118">Failure</text><text class="s" x="1074" y="138">RAX = 0</text>
+
+  <g>
+    <path class="l" d="M164 127 H180"/><path class="l" d="M312 127 H328"/><path class="l" d="M460 127 H476"/>
+    <path class="l" d="M608 127 H624"/><path class="l" d="M756 127 H772"/><path class="l" d="M904 127 H920"/>
+    <path class="r" d="M542 162 V230 H1106 V162"/>
+  </g>
+
+  <rect class="n" x="32" y="248" width="340" height="112"/>
+  <text class="t" x="50" y="276">Success conditions</text>
+  <text class="s" x="50" y="300">3 ordered dispatches · guest pointer ≥ XMEM_HEAP_BASE</text>
+  <text class="s" x="50" y="320">16-byte fallback alignment · marker round-trip</text>
+  <text class="s" x="50" y="340">StopReason::Returned · RAX = 0x4D39</text>
+
+  <rect class="n" x="392" y="248" width="340" height="112"/>
+  <text class="t" x="410" y="276">Failure conditions</text>
+  <text class="s" x="410" y="300">failed comparison → defined failure exit</text>
+  <text class="s" x="410" y="320">zero-size allocation → typed HleFailure</text>
+  <text class="s" x="410" y="340">step budget → StepsExhausted</text>
+
+  <rect class="n" x="752" y="248" width="400" height="112"/>
+  <text class="t" x="770" y="276">What this proves</text>
+  <text class="s" x="770" y="300">A synthetic program can run as one connected flow through loader,</text>
+  <text class="s" x="770" y="320">memory, CPU, ABI and the single dispatcher. It does NOT prove</text>
+  <text class="s" x="770" y="340">retail Xbox game compatibility.</text>
+</svg>

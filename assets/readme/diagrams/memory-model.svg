@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="520" viewBox="0 0 1100 520" role="img" aria-label="xHoly memory model separation">
+  <title>xHoly memory model</title>
+  <style>
+    .bg{fill:#0d1117}.guest{fill:#132b1e;stroke:#2ea043;stroke-width:1.5;rx:10}
+    .host{fill:#1c2128;stroke:#3d444d;stroke-width:1.5;rx:10}
+    .future{fill:#161b22;stroke:#484f58;stroke-width:1.5;stroke-dasharray:6 5;rx:10}
+    .t{fill:#e6edf3;font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:15px;font-weight:600}
+    .s{fill:#9198a1;font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:12px}
+    .g{fill:#7ee787;font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:13px;font-weight:700}
+    .a{fill:#d29922;font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:12px;font-weight:600}
+  </style>
+  <rect class="bg" width="1100" height="520"/>
+  <text class="g" x="32" y="40">MEMORY MODEL / STRICT SEPARATION</text>
+
+  <rect class="guest" x="32" y="72" width="500" height="300"/>
+  <text class="t" x="52" y="102">Xbox guest address space (emulated, virtual)</text>
+  <rect class="host" x="52" y="122" width="460" height="56"/><text class="t" x="70" y="146">Flat resident window</text><text class="s" x="70" y="166">0x0200_0000_0000 · 1 GiB · image + stack</text>
+  <rect class="host" x="52" y="194" width="460" height="56"/><text class="t" x="70" y="218">GuestStack</text><text class="s" x="70" y="238">bottom = window top − 64 KiB</text>
+  <rect class="guest" x="52" y="266" width="460" height="82"/><text class="t" x="70" y="292">xHoly GuestHeap</text><text class="s" x="70" y="312">XMEM_HEAP_BASE · 8 GiB region · bump cursor</text><text class="s" x="70" y="332">attributes stored verbatim, never decoded</text>
+
+  <rect class="host" x="568" y="72" width="500" height="300"/>
+  <text class="t" x="588" y="102">Host backing memory (private)</text>
+  <rect class="host" x="588" y="122" width="460" height="56"/><text class="t" x="606" y="146">Vec&lt;u8&gt; per allocation</text><text class="s" x="606" y="166">never exposed as a guest address</text>
+  <rect class="host" x="588" y="194" width="460" height="56"/><text class="t" x="606" y="218">Flat memory buffer</text><text class="s" x="606" y="238">1 GiB resident backing</text>
+  <rect class="future" x="588" y="266" width="460" height="82"/><text class="a" x="606" y="292">Xbox Title Heap: ABSENT</text><text class="s" x="606" y="312">XMemGetTitleHeap() returns NULL</text><text class="s" x="606" y="332">no fabricated guest pointer</text>
+
+  <rect class="future" x="32" y="404" width="1036" height="86"/>
+  <text class="a" x="52" y="432">Future Xbox memory research</text>
+  <text class="s" x="52" y="456">XALLOC_ATTRIBUTES layout, physical pages and MMU state are NDA/unimplemented. Windows MEMORY_BASIC_INFORMATION is not substituted for XMEM_BASIC_INFORMATION.</text>
+</svg>

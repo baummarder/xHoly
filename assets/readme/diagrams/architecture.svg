@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="640" viewBox="0 0 1180 640" role="img" aria-label="xHoly architecture overview">
+  <title>xHoly architecture overview</title>
+  <style>
+    .bg{fill:#0d1117}.panel{fill:#161b22;stroke:#30363d;stroke-width:1.5;rx:10}
+    .box{fill:#1c2128;stroke:#3d444d;stroke-width:1.5;rx:8}
+    .accent{fill:#132b1e;stroke:#2ea043;stroke-width:1.5;rx:8}
+    .future{fill:#161b22;stroke:#484f58;stroke-width:1.5;stroke-dasharray:6 5;rx:8}
+    .t{fill:#e6edf3;font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:15px;font-weight:600}
+    .s{fill:#9198a1;font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:12px}
+    .g{fill:#7ee787;font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:13px;font-weight:700}
+    .line{stroke:#3d444d;stroke-width:2;fill:none;marker-end:url(#a)}
+    .gl{stroke:#2ea043;stroke-width:2;fill:none;marker-end:url(#ag)}
+  </style>
+  <defs>
+    <marker id="a" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto"><path d="M0,0 L0,6 L9,3 z" fill="#3d444d"/></marker>
+    <marker id="ag" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto"><path d="M0,0 L0,6 L9,3 z" fill="#2ea043"/></marker>
+  </defs>
+  <rect class="bg" width="1180" height="640"/>
+  <text class="g" x="36" y="44">xHOLY / ARCHITECTURE</text>
+  <text class="s" x="36" y="68">Solid = implemented in the PE guest path · dashed = research or planned</text>
+
+  <rect class="panel" x="36" y="96" width="240" height="500"/>
+  <text class="t" x="56" y="126">Host application</text>
+  <rect class="box" x="56" y="146" width="200" height="58"/><text class="t" x="72" y="170">CLI (clap)</text><text class="s" x="72" y="190">analysis · trace · lifecycle</text>
+  <rect class="box" x="56" y="220" width="200" height="58"/><text class="t" x="72" y="244">GUI (winit + wgpu)</text><text class="s" x="72" y="264">library · trace viewer</text>
+  <rect class="box" x="56" y="294" width="200" height="58"/><text class="t" x="72" y="318">Terminal UI</text><text class="s" x="72" y="338">library · settings</text>
+  <rect class="box" x="56" y="368" width="200" height="58"/><text class="t" x="72" y="392">Trace export/import</text><text class="s" x="72" y="412">xholy-trace schema v2</text>
+  <rect class="future" x="56" y="442" width="200" height="58"/><text class="s" x="72" y="466">GUI PE launch</text><text class="s" x="72" y="486">not connected</text>
+
+  <rect class="panel" x="316" y="96" width="290" height="500"/>
+  <text class="t" x="336" y="126">Guest execution</text>
+  <rect class="accent" x="336" y="146" width="250" height="52"/><text class="t" x="352" y="170">PE32+ loader</text><text class="s" x="352" y="188">parse · validate · relocate</text>
+  <rect class="accent" x="336" y="214" width="250" height="52"/><text class="t" x="352" y="238">GuestSession</text><text class="s" x="352" y="256">stack · sentinel · step budget</text>
+  <rect class="accent" x="336" y="282" width="250" height="52"/><text class="t" x="352" y="306">x86-64 interpreter</text><text class="s" x="352" y="324">bounded integer subset</text>
+  <rect class="accent" x="336" y="350" width="250" height="52"/><text class="t" x="352" y="374">Microsoft x64 ABI</text><text class="s" x="352" y="392">registers · stack args</text>
+  <rect class="accent" x="336" y="418" width="250" height="52"/><text class="t" x="352" y="442">GuestMemory / GuestSpace</text><text class="s" x="352" y="460">flat window · guest heap</text>
+
+  <rect class="panel" x="646" y="96" width="250" height="500"/>
+  <text class="t" x="666" y="126">HLE</text>
+  <rect class="box" x="666" y="146" width="210" height="52"/><text class="t" x="682" y="170">Registry</text><text class="s" x="682" y="188">7 modules · 24 entries</text>
+  <rect class="box" x="666" y="214" width="210" height="52"/><text class="t" x="682" y="238">Resolver</text><text class="s" x="682" y="256">one shared verdict</text>
+  <rect class="accent" x="666" y="282" width="210" height="52"/><text class="t" x="682" y="306">Dispatcher</text><text class="s" x="682" y="324">one runtime · typed faults</text>
+  <rect class="box" x="666" y="350" width="210" height="52"/><text class="t" x="682" y="374">Xbox HLE APIs</text><text class="s" x="682" y="392">evidence-gated implementations</text>
+  <rect class="box" x="666" y="418" width="210" height="52"/><text class="t" x="682" y="442">xHoly VM services</text><text class="s" x="682" y="460">NOT Xbox APIs</text>
+
+  <rect class="panel" x="936" y="96" width="208" height="500"/>
+  <text class="t" x="956" y="126">Diagnostics</text>
+  <rect class="accent" x="956" y="146" width="168" height="58"/><text class="t" x="972" y="170">Events</text><text class="s" x="972" y="190">load · import · dispatch</text>
+  <rect class="accent" x="956" y="220" width="168" height="58"/><text class="t" x="972" y="244">Report</text><text class="s" x="972" y="264">CPU · stop · imports</text>
+  <rect class="accent" x="956" y="294" width="168" height="58"/><text class="t" x="972" y="318">GUI viewer</text><text class="s" x="972" y="338">timeline · registers</text>
+  <rect class="future" x="956" y="368" width="168" height="58"/><text class="s" x="972" y="392">Gen9 GPU</text><text class="s" x="972" y="412">not implemented</text>
+  <rect class="future" x="956" y="442" width="168" height="58"/><text class="s" x="972" y="466">Xbox kernel ABI</text><text class="s" x="972" y="486">not implemented</text>
+
+  <path class="gl" d="M276 175 H316"/>
+  <path class="gl" d="M276 323 H316"/>
+  <path class="gl" d="M276 397 H316"/>
+  <path class="gl" d="M606 308 H646"/>
+  <path class="gl" d="M606 444 H646"/>
+  <path class="gl" d="M876 308 H916"/>
+  <path class="gl" d="M876 175 H916"/>
+  <text class="s" x="36" y="628">Independent research prototype · no retail compatibility claim</text>
+</svg>

@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="360" viewBox="0 0 1180 360" role="img" aria-label="Synthetic guest execution pipeline">
+  <title>Synthetic guest execution pipeline</title>
+  <style>
+    .bg{fill:#0d1117}.b{fill:#132b1e;stroke:#2ea043;stroke-width:1.5;rx:9}
+    .n{fill:#1c2128;stroke:#3d444d;stroke-width:1.5;rx:9}
+    .t{fill:#e6edf3;font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:14px;font-weight:600}
+    .s{fill:#9198a1;font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:11px}
+    .g{fill:#7ee787;font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:13px;font-weight:700}
+    .l{stroke:#2ea043;stroke-width:2;fill:none;marker-end:url(#a)}
+    .d{stroke:#484f58;stroke-width:2;stroke-dasharray:5 4;fill:none;marker-end:url(#b)}
+  </style>
+  <defs>
+    <marker id="a" markerWidth="9" markerHeight="9" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L8,3 z" fill="#2ea043"/></marker>
+    <marker id="b" markerWidth="9" markerHeight="9" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L8,3 z" fill="#484f58"/></marker>
+  </defs>
+  <rect class="bg" width="1180" height="360"/>
+  <text class="g" x="32" y="38">SYNTHETIC GUEST EXECUTION</text>
+  <text class="s" x="32" y="60">Implemented path. The GUI does not launch PE files; it inspects exported traces.</text>
+
+  <g>
+    <rect class="b" x="32" y="96" width="120" height="64"/><text class="t" x="50" y="122">PE32+</text><text class="s" x="50" y="142">image</text>
+    <rect class="n" x="172" y="96" width="120" height="64"/><text class="t" x="190" y="122">Loader</text><text class="s" x="190" y="142">validate</text>
+    <rect class="n" x="312" y="96" width="120" height="64"/><text class="t" x="330" y="122">Guest space</text><text class="s" x="330" y="142">map</text>
+    <rect class="b" x="452" y="96" width="120" height="64"/><text class="t" x="470" y="122">x86-64</text><text class="s" x="470" y="142">interpreter</text>
+    <rect class="n" x="592" y="96" width="120" height="64"/><text class="t" x="610" y="122">ABI</text><text class="s" x="610" y="142">args / return</text>
+    <rect class="n" x="732" y="96" width="120" height="64"/><text class="t" x="750" y="122">Resolver</text><text class="s" x="750" y="142">verdict</text>
+    <rect class="b" x="872" y="96" width="120" height="64"/><text class="t" x="890" y="122">Dispatcher</text><text class="s" x="890" y="142">one runtime</text>
+    <rect class="n" x="1012" y="96" width="136" height="64"/><text class="t" x="1030" y="122">Return / fault</text><text class="s" x="1030" y="142">defined stop</text>
+  </g>
+  <g>
+    <path class="l" d="M152 128 H172"/><path class="l" d="M292 128 H312"/><path class="l" d="M432 128 H452"/>
+    <path class="l" d="M572 128 H592"/><path class="l" d="M712 128 H732"/><path class="l" d="M852 128 H872"/>
+    <path class="l" d="M992 128 H1012"/>
+  </g>
+  <rect class="b" x="312" y="216" width="220" height="64"/><text class="t" x="330" y="242">ExecutionReport</text><text class="s" x="330" y="262">events · registers · imports</text>
+  <rect class="b" x="592" y="216" width="220" height="64"/><text class="t" x="610" y="242">Versioned trace</text><text class="s" x="610" y="262">xholy-trace schema v2</text>
+  <rect class="n" x="872" y="216" width="220" height="64"/><text class="t" x="890" y="242">GUI trace viewer</text><text class="s" x="890" y="262">timeline · HLE · faults</text>
+  <path class="l" d="M1080 160 V200 H630"/>
+  <path class="l" d="M422 216 V190 H700"/>
+  <path class="l" d="M812 248 H872"/>
+  <path class="d" d="M170 216 V190 H80"/>
+  <text class="s" x="32" y="300">Dashed = no direct GUI launch path. CLI export → GUI import is the supported bridge.</text>
+  <text class="s" x="32" y="326">Synthetic execution is not retail game execution.</text>
+</svg>
