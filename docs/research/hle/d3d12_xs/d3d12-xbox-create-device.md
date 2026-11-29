@@ -29,3 +29,7 @@ No design. No M51 tests. Dependencies: adapter abstraction, device flags, queues
 
 ## 17. Required new evidence / sources
 Public Gen9 signature and flag values, confirmed `d3d12_xs.dll` export, device IIDs/vtable, or licensed NDA access. Sources: the three URLs above.
+
+## M53 reassessment
+
+See [M53-REASSESSMENT.md](../M53-REASSESSMENT.md) for the updated evidence classification, verdict and M54 recommendation. Registry state is unchanged.

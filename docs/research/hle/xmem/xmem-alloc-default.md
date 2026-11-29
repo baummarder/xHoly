@@ -33,3 +33,7 @@ No design. No M51 tests. Dependencies: `XALLOC_ATTRIBUTES`, NDA `heap.c`, `XMemV
 
 ## 17. Required new evidence / sources
 Released `XMemAllocDefault` page, public `XALLOC_ATTRIBUTES` bit fields, license-cleared default-heap behaviour. Sources: the six URLs above; class A/B for shape/options, class D for gated pages.
+
+## M53 reassessment
+
+See [M53-REASSESSMENT.md](../M53-REASSESSMENT.md) for the updated evidence classification, verdict and M54 recommendation. Registry state is unchanged.

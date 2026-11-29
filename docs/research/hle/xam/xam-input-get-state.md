@@ -58,3 +58,7 @@ No implementation design. No M51 tests. A future implementation would require a 
 | [Xenia xam_input.cc](https://raw.githubusercontent.com/xenia-project/xenia/master/src/xenia/kernel/xam/xam_input.cc) | C (360) | three-arg entry | Contradicts xHoly legacy model |
 
 **Required new evidence:** authoritative public Gen9 evidence of this exact export with signature, flags, structure layout/endianness, return codes, ordinal and focus semantics — or an authoritative registry rename decision to `XInputGetState`/GameInput.
+
+## M53 reassessment
+
+See [M53-REASSESSMENT.md](../M53-REASSESSMENT.md) for the updated evidence classification, verdict and M54 recommendation. Registry state is unchanged.

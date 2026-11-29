@@ -1,8 +1,10 @@
-# M51 — HLE Registry Research Audit
+# M51/M53 — HLE Registry Research Audit
 
-**Status:** research scope authority
+**Status:** research scope authority, re-verified for M53
 **Verification date:** 2026-11-29
 **Source of truth:** `src/core/hle/mod.rs::HleRegistry::with_known_entries()` (read directly, not from milestone reports)
+
+**M53 re-verification:** the M52 tally is confirmed exactly — 24 entries, 2 Implemented / 7 Partial / 2 Unsupported / 13 Unknown. The 13 Unknown entries are distributed XAM 2, XMem 6, XG 2, D3D12-XS 3, matching the expected distribution. M53 investigates exactly these 13; no runtime source was changed.
 
 ## 1. Registry tally
 
@@ -32,9 +34,9 @@ Evidence strings quoted verbatim from `mod.rs`. No entry is excluded for difficu
 | 4 | `xmem.dll` | `XMemFreeDefault` | Unknown | "no public interface documentation found; GDK reference pages are access-restricted" | same |
 | 5 | `xmem.dll` | `XMemVirtualAlloc` | Unknown | "public GDK memory page describes the contract (VirtualAlloc-like plus an XMemFlags field) but publishes no parameter list or flag values" | same |
 | 6 | `xmem.dll` | `XMemAllocatePhysicalPages` | Unknown | "public GDK memory page describes 64 KiB physical-page semantics but publishes no signature" | same |
-| 7 | `xmem.dll` | `XMemFreePhysicalPages` | Unknown | "public GDK memory page describes the role but publishes no signature" | same |
-| 8 | `xmem.dll` | `XMemMapPhysicalPages` | Unknown | "public GDK memory page describes mapping semantics but publishes no signature" | same |
-| 9 | `xmem.dll` | `XMemMapPhysicalPagesScatter` | Unknown | "public GDK memory page lists the function but publishes no signature" | same |
+| 7 | `xmem.dll` | `XMemFreePhysicalPages` | **PartiallyImplemented (M52)** | public class-A `BOOL(ULONG_PTR, PULONG_PTR)`; FALSE failure path implemented, no count write (by-value/remark conflict); success path not implemented | `tests/m52_physical_page_tests.rs` + inventory |
+| 8 | `xmem.dll` | `XMemMapPhysicalPages` | **PartiallyImplemented (M52)** | public class-A `PVOID(PVOID, ULONG_PTR, PULONG_PTR)`; NULL failure path implemented; success path not implemented | `tests/m52_physical_page_tests.rs` + inventory |
+| 9 | `xmem.dll` | `XMemMapPhysicalPagesScatter` | **PartiallyImplemented (M52)** | public class-A `BOOL(PVOID*, ULONG_PTR, PULONG_PTR)`; FALSE failure path implemented; no GetLastError invented | `tests/m52_physical_page_tests.rs` + inventory |
 | 10 | `xmem.dll` | `XMemTransferMemory` | Unknown | "no public documentation found for the Gen9 interface" | same |
 | 11 | `xmem.dll` | `XMemGetWorkingSetStatistics` | Unknown | "public GDK memory page describes the role (in-use footprint query) but publishes no signature" | same |
 | 12 | `xg_xs.dll` | `XGCreateTextureComputer` | Unknown | "no public documentation for this exact symbol (Microsoft samples use XGCreateTexture2DComputer); third-party reverse-engineering sources disagree on the interface" | same |

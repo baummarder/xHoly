@@ -132,3 +132,28 @@ This is a conditional recommendation. If M52 policy requires class-A evidence fo
 All 14 blocked entries were left untouched. Registry after M52: 7 modules / 24 entries — 2 Implemented, **7 PartiallyImplemented**, 2 Unsupported, **13 Unknown**. Progress is unchanged (partial failure paths earn no credit): HLE 85.0 %, overall 62.2 %.
 
 Guest integration: a new four-import synthetic PE32+ fixture exercises `XMemAlloc` followed by all three new APIs through real IAT slots, checks the ordered dispatch trace, the guest-visible results and the defined exit marker `0x4D52`. A failure variant (zero-size allocation) verifies typed `HleFailure` propagation.
+
+## 10. M53 reassessment
+
+All 13 remaining `Unknown` entries were re-investigated with fresh public-source sweeps. Full per-API findings: [`M53-REASSESSMENT.md`](M53-REASSESSMENT.md). Source inventory: [`SOURCES.md`](SOURCES.md).
+
+**Verdict distribution after M53 (all 13):**
+
+| Verdict | Count |
+|---|---:|
+| READY_FOR_IMPLEMENTATION | 0 |
+| READY_WITH_LIMITATIONS | 0 |
+| BLOCKED_INSUFFICIENT_EVIDENCE | 2 (both XAM) |
+| BLOCKED_RESTRICTED_INFORMATION | 11 |
+| BLOCKED_MISSING_INFRASTRUCTURE | 0 |
+| NOT_APPLICABLE | 0 |
+
+**New evidence that matters (but does not unblock):**
+
+- `D3D12XboxCreateDevice` is used in official Microsoft Series builds linked with `d3d12_xs.lib` — the M51 "unverified for Gen9" identity statement is superseded; full ABI remains NDA.
+- `D3D12SerializeVersionedRootSignature` is named on public Xbox struct/sibling pages with `d3d12_xs.h`/`d3d12_xs.lib` and Xbox One + Series support; its exact page remains gated.
+- `XMemVirtualAlloc` and `XMemAllocatePhysicalPages` have class-B failure checks in official samples, but no public reference page, numeric flags or documented failure *condition*.
+- `XMemGetWorkingSetStatistics` sample reveals one field name, `GameUsed`; layout and flags remain gated.
+- GameInput documentation now names runtime files and versions but **no PE import name/ordinal**; from v3 `GameInputCreate` is inline, which strengthens the M52 gate failure.
+
+**Conclusion:** no registry state, runtime code or progress value changed. The M52 failure-path precedent does **not** extend to any of the 13. M54 is recommended as an infrastructure/evidence milestone; see [`M54-IMPLEMENTATION-ROADMAP.md`](M54-IMPLEMENTATION-ROADMAP.md).

@@ -28,3 +28,7 @@ No design. No M51 tests. Dependencies: root-signature descriptors, `ID3DBlob`, d
 
 ## 17. Required new evidence / sources
 Public statement of export equivalence/signature for `d3d12_xs.dll`, console blob-format evidence, or licensed NDA page. Sources: the two URLs above.
+
+## M53 reassessment
+
+See [M53-REASSESSMENT.md](../M53-REASSESSMENT.md) for the updated evidence classification, verdict and M54 recommendation. Registry state is unchanged.

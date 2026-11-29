@@ -32,3 +32,7 @@ No design. No M51 tests. Dependencies: reservation/protection model, physical-pa
 
 ## 17. Required new evidence / sources
 Released reference page with signature/returns and numeric flag values, or an official Microsoft sample publishing them. Sources: the five URLs above.
+
+## M53 reassessment
+
+See [M53-REASSESSMENT.md](../M53-REASSESSMENT.md) for the updated evidence classification, verdict and M54 recommendation. Registry state is unchanged.

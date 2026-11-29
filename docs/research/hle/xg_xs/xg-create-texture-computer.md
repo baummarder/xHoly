@@ -29,3 +29,7 @@ No design. No M51 tests. Dependencies: guest allocations, D3D12 placed resources
 
 ## 17. Required new evidence / sources
 Public citable Gen9 signature and descriptor/layout definitions, confirmation of the `XG_XS.DLL` export, HRESULT set — or licensed NDA access. Sources: the three URLs above.
+
+## M53 reassessment
+
+See [M53-REASSESSMENT.md](../M53-REASSESSMENT.md) for the updated evidence classification, verdict and M54 recommendation. Registry state is unchanged.

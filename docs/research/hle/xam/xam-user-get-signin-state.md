@@ -69,3 +69,7 @@ Would require a verified Gen9 user model (`XUserHandle`, `XUserAddAsync`, `XGame
 | [GDK public API index](https://docs.xbox.com/_llms/en/apis/gdk-apis.txt) | A (negative) | no XAM family | Negative evidence only |
 
 **Required new evidence for M52:** an authoritative public Gen9 artifact naming `xam.xex` (or its verified replacement) with this exact export, full signature, parameter directions, return/error values, structure layout and ordinal.
+
+## M53 reassessment
+
+See [M53-REASSESSMENT.md](../M53-REASSESSMENT.md) for the updated evidence classification, verdict and M54 recommendation. Registry state is unchanged.

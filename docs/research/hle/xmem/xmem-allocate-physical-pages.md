@@ -31,3 +31,7 @@ No design. No M51 tests. Dependencies: `XMemVirtualAlloc` reservations, PFN allo
 
 ## 17. Required new evidence / sources
 Released reference page with declaration, numeric `XMEM_*` constants and a public PFN/MMU contract. Sources: the four URLs above.
+
+## M53 reassessment
+
+See [M53-REASSESSMENT.md](../M53-REASSESSMENT.md) for the updated evidence classification, verdict and M54 recommendation. Registry state is unchanged.

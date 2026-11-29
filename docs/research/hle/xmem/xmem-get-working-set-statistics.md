@@ -29,3 +29,7 @@ No design. A hypothetical failure-only shim would never write the struct but cou
 
 ## 17. Required new evidence / sources
 Released struct declaration, numeric `XMEM_WORKING_SET_*` values and accounting/error semantics. Sources: the three URLs above.
+
+## M53 reassessment
+
+See [M53-REASSESSMENT.md](../M53-REASSESSMENT.md) for the updated evidence classification, verdict and M54 recommendation. Registry state is unchanged.

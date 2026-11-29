@@ -29,3 +29,7 @@ No design. No M51 tests. Dependencies: texture descriptors, `XGCreateTexture*` f
 
 ## 17. Required new evidence / sources
 Public signature, numeric `XG_SWIZZLE_MODE` / flag values, return type and Gen9 export evidence. Sources: the three URLs above.
+
+## M53 reassessment
+
+See [M53-REASSESSMENT.md](../M53-REASSESSMENT.md) for the updated evidence classification, verdict and M54 recommendation. Registry state is unchanged.

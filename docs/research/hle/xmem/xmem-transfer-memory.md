@@ -31,3 +31,7 @@ No design. No M51 tests. Dependencies: gated enum, title/tools/system ownership 
 
 ## 17. Required new evidence / sources
 Released reference page, `XMEM_TRANSFER_TYPE` values and persistence contract. Sources: the three URLs above.
+
+## M53 reassessment
+
+See [M53-REASSESSMENT.md](../M53-REASSESSMENT.md) for the updated evidence classification, verdict and M54 recommendation. Registry state is unchanged.

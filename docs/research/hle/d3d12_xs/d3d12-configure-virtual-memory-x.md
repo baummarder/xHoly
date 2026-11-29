@@ -28,3 +28,7 @@ No design. No M51 tests. Dependencies: `GuestMemory`, XMem physical pages, guest
 
 ## 17. Required new evidence / sources
 Public signature, flag encodings and page-table semantics, confirmed export, or licensed NDA source. Sources: the two URLs above.
+
+## M53 reassessment
+
+See [M53-REASSESSMENT.md](../M53-REASSESSMENT.md) for the updated evidence classification, verdict and M54 recommendation. Registry state is unchanged.
