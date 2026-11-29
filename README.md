@@ -89,7 +89,7 @@ Statuses describe code that exists and is tested — not roadmap promises.
 |---|---|---|
 | PE32+ loading | Implemented | Parse, structural validation, section mapping, base relocations (DIR64/HIGHLOW) |
 | Import resolution | Implemented | One shared resolver used by analyzer, binding and dispatch |
-| x86-64 CPU interpreter | Partially implemented | Bounded 32/64-bit GPR subset, ModRM/SIB/REX/RIP-relative, structured faults |
+| x86-64 CPU interpreter | Partially implemented | Bounded 8/32/64-bit GPR subset, ModRM/SIB/REX/RIP-relative, structured faults |
 | Guest memory | Implemented | Routed flat window + guest heap, bounds and protection validation |
 | Guest allocation | Partially implemented | Bump allocator; raw XMem attributes recorded, never decoded |
 | Guest stack | Implemented | Configurable bounds, push/pop overflow and underflow faults |
@@ -248,7 +248,7 @@ This validates a **synthetic connected execution path**. It does not demonstrate
 
 - **No retail Xbox game has been verified to boot or run.**
 - The `X64Cpu` interpreter has no SSE/SSE2/AVX state (a separate WASM JIT research branch models some SIMD, but it is not the PE guest path).
-- Byte/word ALU, `MUL`/`DIV`/`IDIV`, SAR, rotates, VEX/EVEX and most system instructions are absent from the interpreter.
+- Byte (8-bit) MOV/ALU/TEST forms are implemented (M60); 16-bit (`0x66`) operands, byte shifts, `MUL`/`DIV`/`IDIV`, SAR, rotates, VEX/EVEX and most system instructions are absent from the interpreter.
 - No complete Xbox kernel ABI; XAM ordinals come from Xbox 360 material and are not used as evidence.
 - No Gen9 GPU, no D3D12-XS device/resources/draw calls, no shader translation.
 - No GDK dependency and no proprietary SDK material.
@@ -353,9 +353,9 @@ Bug reports should include the exact command, fixture or PE file, and an exporte
 | PartiallyImplemented | 7 |
 | Unsupported | 2 |
 | Unknown | 13 |
-| Registered foundation implementations | 6 |
+| Registered foundation implementations | 9 |
 | xHoly VM modules / services (not Xbox APIs) | 5 / 22 |
-| x86-64 interpreter unit tests | 45 |
+| x86-64 interpreter unit tests | 52 |
 
 ### Progress report (derived)
 

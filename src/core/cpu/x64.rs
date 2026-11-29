@@ -22,6 +22,8 @@
 //! | Class | Encodings |
 //! |---|---|
 //! | Data movement | `MOV r32/r64, imm` (`B8+r`, `REX.W B8+r`), `MOV r/m, r` (`89`), `MOV r, r/m` (`8B`), `MOV r/m, imm32` (`C7 /0`, sign-extended) |
+//! | Byte movement (M60) | `MOV r/m8, r8` (`88`), `MOV r8, r/m8` (`8A`), `MOV r8, imm8` (`B0+r`), `MOV r/m8, imm8` (`C6 /0`); AH/CH/DH/BH without REX, SPL/BPL/SIL/DIL with REX |
+//! | Byte ALU (M60) | `ADD OR ADC SBB AND SUB XOR CMP` on 8-bit operands: `00/08/.../38` (r/m8 ← r8), `02/0A/.../3A` (r8 ← r/m8), `80 /n ib`, accumulator forms `04/0C/.../3C`, plus `TEST` (`84`, `A8`) |
 //! | Integer ALU | `ADD OR AND SUB XOR CMP` via `83 /n imm8`, `81 /n imm32`, `01/09/21/29/31/39` (r/m ← r), `03/0B/23/2B/33/3B` (r ← r/m) |
 //! | Carry ALU (M43) | `ADC` (`83/81 /2`, `11`, `13`), `SBB` (`83/81 /3`, `19`, `1B`); 32/64-bit, all six arithmetic flags |
 //! | Compare | `TEST r/m, r` (`85`) |
@@ -33,9 +35,11 @@
 //! | System | `NOP` (`90`), `HLT` (`F4`) |
 //!
 //! Addressing modes: register, `[reg]`, `[reg+disp8/32]`, SIB
-//! (`[reg+index*scale+disp]`) and RIP-relative. Byte/word operands,
-//! SAR (`/7`), `INT`/`INT3` and far jumps are **not** implemented and fault
-//! explicitly. `LEA` is implemented (`8D /r`) and does not access memory.
+//! (`[reg+index*scale+disp]`) and RIP-relative. Byte operands are supported
+//! for the MOV/ALU/TEST family above (M60); 16-bit operands (`0x66`
+//! prefix), byte shifts, byte `XCHG`/`INC`/`DEC`/`MUL`, SAR (`/7`),
+//! `INT`/`INT3` and far jumps are **not** implemented and fault explicitly.
+//! `LEA` is implemented (`8D /r`) and does not access memory.
 //!
 //! # Flags
 //!
@@ -460,18 +464,23 @@ fn mnemonic_for<M: GuestMemory>(
         0xE0 => "loopne",
         0x50..=0x57 => "push",
         0x58..=0x5F => "pop",
-        0xB8..=0xBF => "mov",
+        0xB0..=0xBF => "mov",
         0xC1 | 0xD1 | 0xD3 => match sub(modrm) {
             Some(4) => "shl",
             Some(5) => "shr",
             _ => return None,
         },
+        0x88 => "mov",
+        0x8A => "mov",
         0x89 => "mov",
         0x8B => "mov",
         0x8D => "lea",
+        0xC6 => "mov",
         0xC7 => group3.unwrap_or("mov"),
+        0x84 => "test",
+        0xA8 => "test",
         0x85 => "test",
-        0x83 | 0x81 => match sub(modrm) {
+        0x80 | 0x83 | 0x81 => match sub(modrm) {
             Some(0) => "add",
             Some(1) => "or",
             Some(2) => "adc",
@@ -482,6 +491,14 @@ fn mnemonic_for<M: GuestMemory>(
             Some(7) => "cmp",
             _ => return None,
         },
+        0x00 | 0x02 | 0x04 => "add",
+        0x08 | 0x0A | 0x0C => "or",
+        0x10 | 0x12 | 0x14 => "adc",
+        0x18 | 0x1A | 0x1C => "sbb",
+        0x20 | 0x22 | 0x24 => "and",
+        0x28 | 0x2A | 0x2C => "sub",
+        0x30 | 0x32 | 0x34 => "xor",
+        0x38 | 0x3A | 0x3C => "cmp",
         0x01 | 0x03 => "add",
         0x11 | 0x13 => "adc",
         0x19 | 0x1B => "sbb",
@@ -1386,6 +1403,194 @@ impl X64Cpu {
                     }
                 }
             }
+            // ---- Byte-width (8-bit) movement and ALU (M60) ---------------
+            // Encodings mirror their 32/64-bit counterparts but operate on
+            // one byte and use the architectural AH/CH/DH/BH vs
+            // SPL/BPL/SIL/DIL register rules (see `read_byte_register`).
+            // Byte writes preserve the upper bits of the 64-bit register.
+            //
+            // MOV r/m8, r8
+            0x88 => {
+                let (reg_field, target) = match self.decode_target(mem, cur, rex) {
+                    Ok(v) => v,
+                    Err(flow) => return flow,
+                };
+                let value = self.read_byte_register(reg_field as usize, rex);
+                match self.write_byte_operand(mem, target, cur.rip, start, rex, value) {
+                    Ok(()) => Flow::Next,
+                    Err(fault) => Flow::Fault(fault),
+                }
+            }
+            // MOV r8, r/m8
+            0x8A => {
+                let (reg_field, target) = match self.decode_target(mem, cur, rex) {
+                    Ok(v) => v,
+                    Err(flow) => return flow,
+                };
+                let value = match self.read_byte_operand(mem, target, cur.rip, start, rex) {
+                    Ok(v) => v,
+                    Err(fault) => return Flow::Fault(fault),
+                };
+                self.write_byte_register(reg_field as usize, rex, value);
+                Flow::Next
+            }
+            // MOV r8, imm8 (B0+r; without REX, B4..B7 are AH/CH/DH/BH)
+            0xB0..=0xB7 => {
+                let index = (opcode - 0xB0) as usize + if rex & 0x1 != 0 { 8 } else { 0 };
+                let value = match fetch_u8(mem, cur) {
+                    Ok(v) => u64::from(v),
+                    Err(flow) => return flow,
+                };
+                self.write_byte_register(index, rex, value);
+                Flow::Next
+            }
+            // MOV r/m8, imm8 (C6 /0)
+            0xC6 => {
+                let (reg_field, target) = match self.decode_target(mem, cur, rex) {
+                    Ok(v) => v,
+                    Err(flow) => return flow,
+                };
+                if reg_field & 0x7 != 0 {
+                    return illegal(start, opcode, "group 3: only /0 MOV is implemented");
+                }
+                let immediate = match fetch_u8(mem, cur) {
+                    Ok(v) => u64::from(v),
+                    Err(flow) => return flow,
+                };
+                match self.write_byte_operand(mem, target, cur.rip, start, rex, immediate) {
+                    Ok(()) => Flow::Next,
+                    Err(fault) => Flow::Fault(fault),
+                }
+            }
+            // TEST r/m8, r8 -- flags only, like AND without the write-back.
+            0x84 => {
+                let (reg_field, target) = match self.decode_target(mem, cur, rex) {
+                    Ok(v) => v,
+                    Err(flow) => return flow,
+                };
+                let lhs = match self.read_byte_operand(mem, target, cur.rip, start, rex) {
+                    Ok(v) => v,
+                    Err(fault) => return Flow::Fault(fault),
+                };
+                let rhs = self.read_byte_register(reg_field as usize, rex);
+                // Index 4 (AND) sets exactly the flags TEST sets.
+                let _ = self.alu(4, lhs, rhs, 1);
+                Flow::Next
+            }
+            // TEST AL, imm8 -- accumulator-implied, no ModRM byte.
+            0xA8 => {
+                let lhs = self.regs[reg::RAX] & 0xFF;
+                let immediate = match fetch_u8(mem, cur) {
+                    Ok(v) => u64::from(v),
+                    Err(flow) => return flow,
+                };
+                let _ = self.alu(4, lhs, immediate, 1);
+                Flow::Next
+            }
+            // Group 1 byte ALU with an imm8 operand (0x80 /n).
+            0x80 => {
+                let (reg_field, target) = match self.decode_target(mem, cur, rex) {
+                    Ok(v) => v,
+                    Err(flow) => return flow,
+                };
+                let selector = reg_field & 0x7;
+                let immediate = match fetch_u8(mem, cur) {
+                    Ok(v) => u64::from(v),
+                    Err(flow) => return flow,
+                };
+                let lhs = match self.read_byte_operand(mem, target, cur.rip, start, rex) {
+                    Ok(v) => v,
+                    Err(fault) => return Flow::Fault(fault),
+                };
+                // Only ADC (/2) and SBB (/3) consume CF as carry-in.
+                let carry_in = if matches!(selector, 2 | 3) {
+                    self.rflags & FLAG_CF
+                } else {
+                    0
+                };
+                match self.alu_carry(selector, lhs, immediate, 1, carry_in) {
+                    None => illegal(start, opcode, "unsupported ALU sub-opcode"),
+                    Some(result) => {
+                        if selector != 7 {
+                            // CMP does not write back.
+                            match self.write_byte_operand(mem, target, cur.rip, start, rex, result)
+                            {
+                                Ok(()) => Flow::Next,
+                                Err(fault) => Flow::Fault(fault),
+                            }
+                        } else {
+                            Flow::Next
+                        }
+                    }
+                }
+            }
+            // Byte ALU r/m8, r8 (0x00/0x08/.../0x38) and
+            // byte ALU r8, r/m8 (0x02/0x0A/.../0x3A).
+            0x00 | 0x02 | 0x08 | 0x0A | 0x10 | 0x12 | 0x18 | 0x1A | 0x20 | 0x22 | 0x28 | 0x2A
+            | 0x30 | 0x32 | 0x38 | 0x3A => {
+                let index = (opcode >> 3) & 0x7;
+                let (reg_field, target) = match self.decode_target(mem, cur, rex) {
+                    Ok(v) => v,
+                    Err(flow) => return flow,
+                };
+                let carry_in = if matches!(index, 2 | 3) {
+                    self.rflags & FLAG_CF
+                } else {
+                    0
+                };
+                let (lhs, rhs) = if opcode & 0x2 == 0 {
+                    let lhs = match self.read_byte_operand(mem, target, cur.rip, start, rex) {
+                        Ok(v) => v,
+                        Err(fault) => return Flow::Fault(fault),
+                    };
+                    (lhs, self.read_byte_register(reg_field as usize, rex))
+                } else {
+                    let rhs = match self.read_byte_operand(mem, target, cur.rip, start, rex) {
+                        Ok(v) => v,
+                        Err(fault) => return Flow::Fault(fault),
+                    };
+                    (self.read_byte_register(reg_field as usize, rex), rhs)
+                };
+                match self.alu_carry(index, lhs, rhs, 1, carry_in) {
+                    None => illegal(start, opcode, "unsupported ALU sub-opcode"),
+                    Some(result) if index != 7 => {
+                        if opcode & 0x2 == 0 {
+                            match self.write_byte_operand(mem, target, cur.rip, start, rex, result)
+                            {
+                                Ok(()) => Flow::Next,
+                                Err(fault) => Flow::Fault(fault),
+                            }
+                        } else {
+                            self.write_byte_register(reg_field as usize, rex, result);
+                            Flow::Next
+                        }
+                    }
+                    Some(_) => Flow::Next,
+                }
+            }
+            // Byte ALU AL, imm8 (0x04/0x0C/.../0x3C).
+            0x04 | 0x0C | 0x14 | 0x1C | 0x24 | 0x2C | 0x34 | 0x3C => {
+                let index = (opcode >> 3) & 0x7;
+                let immediate = match fetch_u8(mem, cur) {
+                    Ok(v) => u64::from(v),
+                    Err(flow) => return flow,
+                };
+                let lhs = self.regs[reg::RAX] & 0xFF;
+                let carry_in = if matches!(index, 2 | 3) {
+                    self.rflags & FLAG_CF
+                } else {
+                    0
+                };
+                match self.alu_carry(index, lhs, immediate, 1, carry_in) {
+                    None => illegal(start, opcode, "unsupported ALU sub-opcode"),
+                    Some(result) => {
+                        if index != 7 {
+                            self.write_byte_register(reg::RAX, rex, result);
+                        }
+                        Flow::Next
+                    }
+                }
+            }
             _ => illegal(
                 start,
                 opcode,
@@ -1494,9 +1699,11 @@ impl X64Cpu {
                         write: false,
                         rip,
                     })?;
-                Ok(u64::from_le_bytes(
-                    bytes[..width as usize].try_into().unwrap(),
-                ))
+                let mut value = 0u64;
+                for (i, byte) in bytes.iter().enumerate() {
+                    value |= u64::from(*byte) << (8 * i);
+                }
+                Ok(value)
             }
         }
     }
@@ -1535,6 +1742,67 @@ impl X64Cpu {
                 }
                 Ok(())
             }
+        }
+    }
+
+    /// Read an 8-bit register operand, applying the x86-64 byte-register
+    /// rules (M60).
+    ///
+    /// Without a REX prefix, register numbers 4..=7 name `AH`/`CH`/`DH`/`BH`
+    /// (bits 8..=15 of `RAX`..`RBX`). With any REX prefix they name
+    /// `SPL`/`BPL`/`SIL`/`DIL` (bits 0..=7 of `RSP`..`RDI`).
+    fn read_byte_register(&self, index: usize, rex: u8) -> u64 {
+        if rex == 0 && (4..=7).contains(&index) {
+            (self.regs[index - 4] >> 8) & 0xFF
+        } else {
+            self.regs[index] & 0xFF
+        }
+    }
+
+    /// Write an 8-bit register operand without touching the other bits.
+    ///
+    /// Unlike 32-bit writes, an 8-bit write never zero-extends: the upper
+    /// 56 bits of the underlying 64-bit register are preserved.
+    fn write_byte_register(&mut self, index: usize, rex: u8, value: u64) {
+        if rex == 0 && (4..=7).contains(&index) {
+            let reg = index - 4;
+            self.regs[reg] = (self.regs[reg] & !0xFF00) | ((value & 0xFF) << 8);
+        } else {
+            self.regs[index] = (self.regs[index] & !0xFF) | (value & 0xFF);
+        }
+    }
+
+    /// Read an 8-bit register or memory operand.
+    fn read_byte_operand<M: GuestMemory>(
+        &self,
+        mem: &M,
+        target: Target,
+        next_rip: u64,
+        rip: u64,
+        rex: u8,
+    ) -> Result<u64, CpuFault> {
+        match target {
+            Target::Reg(index) => Ok(self.read_byte_register(index, rex)),
+            Target::Mem { .. } => self.read_sized(mem, target, next_rip, rip, 1),
+        }
+    }
+
+    /// Write an 8-bit register or memory operand.
+    fn write_byte_operand<M: GuestMemory>(
+        &mut self,
+        mem: &mut M,
+        target: Target,
+        next_rip: u64,
+        rip: u64,
+        rex: u8,
+        value: u64,
+    ) -> Result<(), CpuFault> {
+        match target {
+            Target::Reg(index) => {
+                self.write_byte_register(index, rex, value);
+                Ok(())
+            }
+            Target::Mem { .. } => self.write_sized(mem, target, next_rip, rip, 1, value),
         }
     }
 
@@ -1735,12 +2003,8 @@ impl X64Cpu {
         width: u8,
         is_sub: bool,
     ) -> (bool, bool, bool, bool, bool, bool) {
-        let bits: u32 = if width == 8 { 64 } else { 32 };
-        let mask: u64 = if width == 8 {
-            u64::MAX
-        } else {
-            u32::MAX as u64
-        };
+        let bits: u32 = u32::from(width) * 8;
+        let mask: u64 = size_mask(width);
         let sign_bit = 1u64 << (bits - 1);
         let pf = (result as u8).count_ones().is_multiple_of(2);
         let af = (a ^ b ^ result) >> 4 & 1 != 0;
@@ -1820,11 +2084,7 @@ impl X64Cpu {
 
     /// `alu` with an explicit carry-in (M43: ADC/SBB).
     fn alu_carry(&mut self, index: u8, a: u64, b: u64, width: u8, carry_in: u64) -> Option<u64> {
-        let mask: u64 = if width == 8 {
-            u64::MAX
-        } else {
-            u32::MAX as u64
-        };
+        let mask: u64 = size_mask(width);
         let a = a & mask;
         let b = b & mask;
         let result = match index {
@@ -2782,6 +3042,141 @@ mod tests {
         assert!(matches!(
             outcomes.last(),
             Some(StepOutcome::Fault(CpuFault::IllegalInstruction { .. }))
+        ));
+    }
+
+    #[test]
+    fn byte_moves_use_low_and_high_byte_registers() {
+        // mov rax, 0x1122334455667788 ; mov al, 0xAA ; mov ah, 0xBB
+        let code = [
+            0x48, 0xB8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, // mov rax, imm64
+            0xB0, 0xAA, // mov al, 0xAA
+            0xB4, 0xBB, // mov ah, 0xBB
+            0xF4, //       hlt
+        ];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(
+            cpu.regs[reg::RAX],
+            0x1122_3344_5566_BBAA,
+            "8-bit writes must not zero-extend the upper bits"
+        );
+    }
+
+    #[test]
+    fn rex_prefix_selects_spl_bpl_sil_dil() {
+        // mov rsp, 0x1122334455667788 ; mov spl, 0x0C ; mov rbx, rsp
+        let code = [
+            0x48, 0xBC, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, // mov rsp, imm64
+            0x40, 0xB4, 0x0C, // mov spl, 0x0C (REX changes B4 from AH to SPL)
+            0x48, 0x89, 0xE3, // mov rbx, rsp
+            0xF4, //             hlt
+        ];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RBX], 0x1122_3344_5566_770C);
+    }
+
+    #[test]
+    fn byte_alu_sets_eight_bit_flags() {
+        // mov al, 0xFF ; add al, 1 -> 0x00 with CF/ZF/PF/AF
+        let (mut cpu, mut mem) = machine(&[0xB0, 0xFF, 0x04, 0x01]);
+        run(&mut cpu, &mut mem, 4);
+        assert_eq!(cpu.regs[reg::RAX], 0);
+        assert_ne!(cpu.rflags & FLAG_CF, 0, "8-bit wrap sets CF");
+        assert_ne!(cpu.rflags & FLAG_ZF, 0);
+        assert_ne!(cpu.rflags & FLAG_PF, 0, "0x00 has even parity");
+        assert_ne!(cpu.rflags & FLAG_AF, 0, "carry out of bit 3");
+        assert_eq!(cpu.rflags & FLAG_SF, 0);
+        assert_eq!(cpu.rflags & FLAG_OF, 0);
+
+        // mov al, 0x7F ; add al, 1 -> 0x80 with OF/SF, no CF
+        let (mut cpu, mut mem) = machine(&[0xB0, 0x7F, 0x04, 0x01]);
+        run(&mut cpu, &mut mem, 4);
+        assert_eq!(cpu.regs[reg::RAX], 0x80);
+        assert_ne!(cpu.rflags & FLAG_OF, 0, "signed 8-bit overflow");
+        assert_ne!(cpu.rflags & FLAG_SF, 0, "bit 7 is the 8-bit sign bit");
+        assert_eq!(cpu.rflags & FLAG_CF, 0);
+        assert_eq!(cpu.rflags & FLAG_ZF, 0);
+    }
+
+    #[test]
+    fn byte_group_one_compare_and_test_preserve_the_destination() {
+        // mov al, 0x0F ; cmp al, 0x0F ; test al, al
+        let code = [0xB0, 0x0F, 0x80, 0xF8, 0x0F, 0x84, 0xC0];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 2); // mov, cmp
+        assert_eq!(cpu.regs[reg::RAX], 0x0F, "CMP must not write back");
+        assert_ne!(cpu.rflags & FLAG_ZF, 0);
+        assert_eq!(cpu.rflags & FLAG_CF, 0);
+
+        run(&mut cpu, &mut mem, 1); // test
+        assert_eq!(cpu.regs[reg::RAX], 0x0F, "TEST must not write back");
+        assert_eq!(cpu.rflags & FLAG_ZF, 0);
+        assert_eq!(cpu.rflags & FLAG_SF, 0);
+    }
+
+    #[test]
+    fn byte_adc_and_sbb_consume_carry() {
+        // mov al, 0xFF ; add al, 1 (CF=1) ; mov al, 0 ; adc al, 0 -> 1
+        let (mut cpu, mut mem) = machine(&[0xB0, 0xFF, 0x04, 0x01, 0xB0, 0x00, 0x14, 0x00]);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 1);
+
+        // mov al, 0 ; sub al, 1 (CF=1) ; sbb al, 0 -> 0xFE, no borrow out
+        let (mut cpu, mut mem) = machine(&[0xB0, 0x00, 0x2C, 0x01, 0x1C, 0x00]);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 0xFE);
+        assert_eq!(
+            cpu.rflags & FLAG_CF,
+            0,
+            "0xFF - 0 - 1 does not borrow, so SBB clears CF"
+        );
+    }
+
+    #[test]
+    fn byte_memory_operands_touch_exactly_one_byte() {
+        // mov qword [rsp-8], 0xDEADBEEF ; mov cl, 0x5A ;
+        // mov [rsp-8], cl ; mov dl, [rsp-8] ; mov bl, [rsp-7]
+        let code = [
+            0x48, 0xC7, 0x44, 0x24, 0xF8, 0xEF, 0xBE, 0xAD, 0xDE, // mov qword [rsp-8], imm32
+            0xB1, 0x5A, // mov cl, 0x5A
+            0x88, 0x4C, 0x24, 0xF8, // mov [rsp-8], cl
+            0x8A, 0x54, 0x24, 0xF8, // mov dl, [rsp-8]
+            0x8A, 0x5C, 0x24, 0xF9, // mov bl, [rsp-7]
+            0xF4, //                   hlt
+        ];
+        let (mut cpu, mut mem) = machine(&code);
+        let rsp = cpu.regs[reg::RSP];
+        run(&mut cpu, &mut mem, 12);
+        assert_eq!(
+            mem.read_u64(rsp - 8),
+            Some(0xFFFF_FFFF_DEAD_BE5A),
+            "only the low byte of the qword changed"
+        );
+        assert_eq!(cpu.regs[reg::RDX] & 0xFF, 0x5A);
+        assert_eq!(cpu.regs[reg::RBX] & 0xFF, 0xBE);
+    }
+
+    #[test]
+    fn unimplemented_byte_encodings_still_fault() {
+        // XCHG r/m8, r8 (0x86) is not part of the M60 byte family.
+        let (mut cpu, mut mem) = machine(&[0x86, 0xC0]);
+        assert!(matches!(
+            cpu.step(&mut mem),
+            StepOutcome::Fault(CpuFault::IllegalInstruction { opcode: 0x86, .. })
+        ));
+        // Group 3 byte TEST imm8 (F6 /0) is not implemented.
+        let (mut cpu, mut mem) = machine(&[0xF6, 0xC0, 0x01]);
+        assert!(matches!(
+            cpu.step(&mut mem),
+            StepOutcome::Fault(CpuFault::IllegalInstruction { opcode: 0xF6, .. })
+        ));
+        // Byte shifts (C0 /4) are not implemented.
+        let (mut cpu, mut mem) = machine(&[0xC0, 0xE0, 0x01]);
+        assert!(matches!(
+            cpu.step(&mut mem),
+            StepOutcome::Fault(CpuFault::IllegalInstruction { opcode: 0xC0, .. })
         ));
     }
 }

@@ -24,7 +24,8 @@ carry-in). CMP remains flag-only; logic ops clear AF deterministically.
 
 ## Limits (explicit faults)
 
-- Byte (8-bit) and word (16-bit) ALU forms (`80`, `0x66`) are **not**
+- 8-bit ALU forms (`00/02/.../3A`, `80`, accumulator `04/.../3C`) and
+  byte MOV/TEST were added in M60; 16-bit (`0x66`) forms are **not**
   implemented — no half-baked width support.
 - SAR `/7`, byte shifts (`C0`) and other group sub-opcodes fault with
   `CpuFault::IllegalInstruction`.

@@ -49,7 +49,8 @@
 ## Known limits
 
 PF/AF for shifts and logic ops follow the "AF undefined → clear"
-policy; byte/word operand sizes remain unsupported; DF/IF/TF are not
+policy; 16-bit (`0x66`) operand sizes remain unsupported (8-bit byte
+operands are modelled since M60); DF/IF/TF are not
 modelled. The x64 interpreter stays independent of `src/jit/flags.rs`.
 
 ## References

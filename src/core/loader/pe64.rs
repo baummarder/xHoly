@@ -801,6 +801,84 @@ pub fn synthetic_lifecycle_guest() -> Vec<u8> {
     bytes
 }
 
+/// Successful exit marker written to `RAX` by the M60 byte-operand guest.
+pub const SYNTHETIC_BYTE_OPS_RESULT: u64 = 0x4D60;
+
+/// Entry code of the M60 byte-operand guest (RVA `0x1000`, file `0x400`).
+///
+/// The program exercises 8-bit MOV (immediate, register, memory), the
+/// AH/CH/DH/BH high-byte rule, byte ALU (`ADD`/`SUB`/`CMP`/`XOR`),
+/// byte `TEST` and a one-byte store/load round-trip. Every branch
+/// targets an explicit failure path, so a wrong architectural result can
+/// never be reported as success.
+///
+/// | Offset | Encoding | Meaning |
+/// |---|---|---|
+/// | 0x00 | `48 B8 imm64` | `mov rax, 0x1122334455667788` |
+/// | 0x0A | `B0 AA` | `mov al, 0xAA` |
+/// | 0x0C | `B4 BB` | `mov ah, 0xBB` (no REX: AH, not SPL) |
+/// | 0x0E | `48 89 C3` | `mov rbx, rax` (keep the pre-ALU value) |
+/// | 0x11 | `30 C0` | `xor al, al` |
+/// | 0x13 | `B1 0F` | `mov cl, 0x0F` |
+/// | 0x15 | `00 C8` | `add al, cl` → `0x0F` |
+/// | 0x17 | `2C 10` | `sub al, 0x10` → `0xFF`, CF=1 |
+/// | 0x19 | `3C FF` | `cmp al, 0xFF` → ZF=1 |
+/// | 0x1B | `75 22` | `jne` failure |
+/// | 0x1D | `04 01` | `add al, 1` → `0x00`, CF=1, ZF=1 |
+/// | 0x1F | `75 1E` | `jnz` failure |
+/// | 0x21 | `B2 7F` | `mov dl, 0x7F` |
+/// | 0x23 | `80 C2 01` | `add dl, 1` → `0x80`, OF=1, SF=1 |
+/// | 0x26 | `71 17` | `jno` failure |
+/// | 0x28 | `88 54 24 FF` | `mov [rsp-1], dl` (one-byte store) |
+/// | 0x2C | `8A 4C 24 FF` | `mov cl, [rsp-1]` (one-byte load) |
+/// | 0x30 | `80 F9 80` | `cmp cl, 0x80` → ZF=1 |
+/// | 0x33 | `75 0A` | `jne` failure |
+/// | 0x35 | `84 D2` | `test dl, dl` → SF=1, ZF=0 |
+/// | 0x37 | `79 06` | `jns` failure |
+/// | 0x39 | `B8 60 4D 00 00` | `mov eax, 0x4D60` (success) |
+/// | 0x3E | `C3` | `ret` |
+/// | 0x3F | `B8 00 00 00 00` | failure: `mov eax, 0` |
+/// | 0x44 | `C3` | `ret` |
+pub const SYNTHETIC_BYTE_OPS_CODE: &[u8] = &[
+    0x48, 0xB8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, // mov rax, imm64
+    0xB0, 0xAA, //                   mov al, 0xAA
+    0xB4, 0xBB, //                   mov ah, 0xBB
+    0x48, 0x89, 0xC3, //             mov rbx, rax
+    0x30, 0xC0, //                   xor al, al
+    0xB1, 0x0F, //                   mov cl, 0x0F
+    0x00, 0xC8, //                   add al, cl
+    0x2C, 0x10, //                   sub al, 0x10
+    0x3C, 0xFF, //                   cmp al, 0xFF
+    0x75, 0x22, //                   jne failure (0x3F)
+    0x04, 0x01, //                   add al, 1
+    0x75, 0x1E, //                   jnz failure
+    0xB2, 0x7F, //                   mov dl, 0x7F
+    0x80, 0xC2, 0x01, //             add dl, 1
+    0x71, 0x17, //                   jno failure
+    0x88, 0x54, 0x24, 0xFF, //       mov [rsp-1], dl
+    0x8A, 0x4C, 0x24, 0xFF, //       mov cl, [rsp-1]
+    0x80, 0xF9, 0x80, //             cmp cl, 0x80
+    0x75, 0x0A, //                   jne failure
+    0x84, 0xD2, //                   test dl, dl
+    0x79, 0x06, //                   jns failure
+    0xB8, 0x60, 0x4D, 0x00, 0x00, // mov eax, 0x4D60 (success)
+    0xC3, //                         ret
+    0xB8, 0x00, 0x00, 0x00, 0x00, // failure: mov eax, 0
+    0xC3, //                         ret
+];
+
+/// Build the M60 byte-operand guest.
+///
+/// Starts from [`synthetic_pe_calling`] (`xmem.dll!XMemAlloc`, imported but
+/// not called) and replaces the entry code. Expected final state:
+/// `RAX = 0x4D60`, `RBX = 0x112233445566BBAA` (upper bits preserved),
+/// `RDX & 0xFF = 0x80`, `RCX & 0xFF = 0x80`.
+pub fn synthetic_byte_ops_guest() -> Vec<u8> {
+    let mut bytes = synthetic_pe_calling("xmem.dll", "XMemAlloc");
+    bytes[0x400..0x400 + SYNTHETIC_BYTE_OPS_CODE.len()].copy_from_slice(SYNTHETIC_BYTE_OPS_CODE);
+    bytes
+}
+
 pub fn synthetic_pe_calling(module: &str, symbol: &str) -> Vec<u8> {
     assert!(
         module.len() <= 15,
