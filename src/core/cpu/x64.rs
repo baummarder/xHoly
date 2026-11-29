@@ -34,7 +34,9 @@
 //! | Byte ops (M61-B) | `XCHG r/m8, r8` (`86`), `INC`/`DEC r/m8` (`FE /0,/1`) |
 //! | Bit ops (M61-B) | `BSF`/`BSR` (`0F BC/BD`), `BT`/`BTS`/`BTR`/`BTC` (`0F A3/AB/B3/BB`) with register and memory bit strings |
 //! | Advanced arithmetic (M61-C) | `CMPXCHG` (`0F B0/B1`), `XADD` (`0F C0/C1`), accumulator imm32 (`05/0D/.../3D`); single-threaded, no LOCK support |
-//! | Operand size (M61-D) | `0x66` selects 16-bit operands for MOV/ALU/TEST/MUL/IMUL/DIV/IDIV/INC/DEC/shifts/rotates/XCHG/CMPXCHG/XADD/bit ops; `REX.W` overrides; 16-bit PUSH/CALL fault explicitly |
+//! | Operand size (M61-D) | `0x66` selects 16-bit operands for MOV/ALU/TEST/MUL/IMUL/DIV/IDIV/INC/DEC/shifts/rotates/XCHG/CMPXCHG/XADD/bit ops; `REX.W` overrides |
+//! | Address size (M63) | `0x67` selects 32-bit effective addresses: low GPR dwords, 32-bit wrapping, zero-extended EA, absolute disp32 instead of RIP-relative; string indices/count use 32-bit updates |
+//! | Stack (M63) | 16-bit PUSH/POP (`66 50..5F`, `66 68/6A`, `66 FF /6`, `66 8F /0`) and valid 16-bit near CALL/RET with word return addresses; far transfers still fault |
 //! | Virtual environment (M61-E) | deterministic `CPUID` (`0F A2`) leaves 0/1, `RDTSC` (`0F 31`) from retired instructions, `CLC`/`STC`/`CMC`/`CLD`/`STD`, guest-only FS/GS segment bases |
 //! | String ops (M62) | `MOVS` (`A4/A5`), `STOS` (`AA/AB`), `LODS` (`AC/AD`), `CMPS` (`A6/A7`), `SCAS` (`AE/AF`) at byte/word/dword/qword width; DF-controlled RSI/RDI stepping |
 //! | Repeat (M62) | `F3` REP (MOVS/STOS/LODS), `F3` REPE and `F2` REPNE (CMPS/SCAS); RCX count, ZF-based early exit, bounded 4096 iterations per step |

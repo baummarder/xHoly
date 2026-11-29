@@ -32,6 +32,15 @@ carry-in). CMP remains flag-only; logic ops clear AF deterministically.
   with `CpuFault::IllegalInstruction`; 16-bit PUSH/POP/CALL are also
   explicitly unsupported.
 
+## M63 addressing and stacks
+
+`0x67` changes only effective-address size, never operand size: 32-bit
+base/index arithmetic wraps and zero-extends, and `mod=00, rm=101`
+becomes an absolute disp32 instead of a RIP-relative operand. Stack
+operands may be 16 bits wide while RSP addressing stays 64-bit;
+16-bit POP into a register preserves the upper 48 bits. See
+`docs/research/M63-ADDRESS-STACK-ULTRAMEGA.md`.
+
 ## M62 string instructions
 
 `CMPS`/`SCAS` perform `source - destination` and
