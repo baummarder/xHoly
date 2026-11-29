@@ -12,7 +12,7 @@
 | AF | 4 | **not modelled** | no ADC/SBB |
 | ZF | 6 | fully modelled | result == 0 (width-masked) |
 | SF | 7 | fully modelled | sign bit of result (width-dependent) |
-| DF | 10 | not modelled | no string instructions |
+| DF | 10 | guest state since M61-E | no string instruction consumes it yet |
 | OF | 11 | fully modelled | add/sub overflow, shift count 1 |
 | reserved | 1 | always 1 | preserved by every flag write |
 
@@ -37,7 +37,8 @@
 - `X64Cpu::new()` still starts with `FLAG_RESERVED` only.
 - INC/DEC still preserve CF (save/restore around `alu`).
 - M42 `shift()` count-0 still changes **no** flag; OF for count > 1 is
-  preserved deterministically; SAR `/7` still faults.
+  preserved deterministically. M61-B implements SAR (`/7`) with OF
+  cleared for a one-bit shift; M61-D made `shift()` width-generic.
 - CMP/TEST remain flag-only (no write-back).
 - REX.R is masked for group opcodes (ModRM.reg is an opcode selector).
 
@@ -49,9 +50,10 @@
 ## Known limits
 
 PF/AF for shifts and logic ops follow the "AF undefined → clear"
-policy; 16-bit (`0x66`) operand sizes remain unsupported (8-bit byte
-operands are modelled since M60); DF/IF/TF are not
-modelled. The x64 interpreter stays independent of `src/jit/flags.rs`.
+policy. Operand sizes 8/16/32/64 are modelled since M60/M61; DF is
+guest state since M61-E but has no string-instruction consumer; IF/TF
+are not modelled. The x64 interpreter stays independent of
+`src/jit/flags.rs`.
 
 ## References
 

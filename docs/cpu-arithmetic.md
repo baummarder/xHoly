@@ -1,6 +1,6 @@
 # M43 — Guest Arithmetic (ADC/SBB)
 
-**Status:** implemented and tested (32/64-bit)
+**Status:** implemented and tested (8/16/32/64-bit after M60/M61)
 
 ## Supported forms
 
@@ -24,12 +24,13 @@ carry-in). CMP remains flag-only; logic ops clear AF deterministically.
 
 ## Limits (explicit faults)
 
-- 8-bit ALU forms (`00/02/.../3A`, `80`, accumulator `04/.../3C`) and
-  byte MOV/TEST were added in M60; 16-bit (`0x66`) forms are **not**
-  implemented — no half-baked width support.
-- SAR `/7`, byte shifts (`C0`) and other group sub-opcodes fault with
-  `CpuFault::IllegalInstruction`.
-- No ADC/SBB form with a segment/LOCK prefix.
+- M60 added byte MOV/ALU/TEST; M61 added `MUL`/`IMUL`/`DIV`/`IDIV`
+  (`F6/F7 /4../7`), the 16-bit operand-size override (`0x66`), all
+  group-2 shifts/rotates including SAR, bit instructions, CMPXCHG and
+  XADD. Divide errors are structured `CpuFault::DivideError` faults.
+- Invalid group sub-opcodes and `LOCK`/`REP`/`0x67` prefixes still fault
+  with `CpuFault::IllegalInstruction`; 16-bit PUSH/POP/CALL are also
+  explicitly unsupported.
 
 ## References
 
