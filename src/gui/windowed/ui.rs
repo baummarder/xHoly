@@ -712,14 +712,27 @@ fn draw_emulation(
         h: 236,
     };
     card(fb, w, h, perf, "PERFORMANCE");
+    // These three gauges are not measured by the core yet. Showing "0 %"
+    // would invent a reading, so show n/a until a real value is supplied.
+    let gauge = |value: f32| {
+        if value > 0.0 {
+            format!("{:.0} %", value * 100.0)
+        } else {
+            "n/a".into()
+        }
+    };
     let rows: Vec<(&str, String)> = if state.running {
         vec![
             ("FPS", format!("{:.0}", state.fps)),
-            ("CPU", format!("{:.0} %", state.cpu_usage * 100.0)),
-            ("GPU", format!("{:.0} %", state.gpu_usage * 100.0)),
+            ("CPU", gauge(state.cpu_usage)),
+            ("GPU", gauge(state.gpu_usage)),
             (
                 "MEMORY",
-                format!("{} MB", state.memory_usage / (1024 * 1024)),
+                if state.memory_usage > 0 {
+                    format!("{} MB", state.memory_usage / (1024 * 1024))
+                } else {
+                    "n/a".into()
+                },
             ),
         ]
     } else {
