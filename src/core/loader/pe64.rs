@@ -965,6 +965,43 @@ pub fn synthetic_bitops_guest() -> Vec<u8> {
     bytes
 }
 
+/// Successful exit marker written to `RAX` by the M61-C guest.
+pub const SYNTHETIC_ATOMIC_RESULT: u64 = 0x4D63;
+
+/// Entry code of the M61-C CMPXCHG/XADD guest (RVA `0x1000`).
+///
+/// These are single-threaded interpreter instructions; the guest name
+/// describes the instruction family and does **not** claim atomic
+/// execution or LOCK semantics.
+pub const SYNTHETIC_ATOMIC_CODE: &[u8] = &[
+    0xB8, 0x05, 0x00, 0x00, 0x00, // mov eax, 5
+    0xB9, 0x05, 0x00, 0x00, 0x00, // mov ecx, 5
+    0xBA, 0x09, 0x00, 0x00, 0x00, // mov edx, 9
+    0x0F, 0xB1, 0xD1, //           cmpxchg ecx, edx → ECX=9, ZF=1
+    0x75, 0x27, //                 jnz failure (0x3B)
+    0x83, 0xF9, 0x09, //           cmp ecx, 9
+    0x75, 0x22, //                 jne failure
+    0xB8, 0x07, 0x00, 0x00, 0x00, // mov eax, 7
+    0xB9, 0x07, 0x00, 0x00, 0x00, // mov ecx, 7
+    0xBA, 0x09, 0x00, 0x00, 0x00, // mov edx, 9
+    0x0F, 0xC1, 0xD1, //           xadd ecx, edx → ECX=16, EDX=7
+    0x83, 0xF9, 0x10, //           cmp ecx, 16
+    0x75, 0x0B, //                 jne failure
+    0x83, 0xFA, 0x07, //           cmp edx, 7
+    0x75, 0x06, //                 jne failure
+    0xB8, 0x63, 0x4D, 0x00, 0x00, // mov eax, 0x4D63 (success)
+    0xC3, //                         ret
+    0xB8, 0x00, 0x00, 0x00, 0x00, // failure: mov eax, 0
+    0xC3, //                         ret
+];
+
+/// Build the M61-C CMPXCHG/XADD guest.
+pub fn synthetic_atomic_guest() -> Vec<u8> {
+    let mut bytes = synthetic_pe_calling("xmem.dll", "XMemAlloc");
+    bytes[0x400..0x400 + SYNTHETIC_ATOMIC_CODE.len()].copy_from_slice(SYNTHETIC_ATOMIC_CODE);
+    bytes
+}
+
 pub fn synthetic_pe_calling(module: &str, symbol: &str) -> Vec<u8> {
     assert!(
         module.len() <= 15,

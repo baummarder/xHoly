@@ -33,6 +33,7 @@
 //! | Shifts/rotates (M42, M61-B) | `ROL ROR RCL RCR SHL SHR SAR` (`C0/C1` imm8, `D0/D1` by 1, `D2/D3` by CL); `C0/D0/D2` are byte forms; Intel count masking |
 //! | Byte ops (M61-B) | `XCHG r/m8, r8` (`86`), `INC`/`DEC r/m8` (`FE /0,/1`) |
 //! | Bit ops (M61-B) | `BSF`/`BSR` (`0F BC/BD`), `BT`/`BTS`/`BTR`/`BTC` (`0F A3/AB/B3/BB`) with register and memory bit strings |
+//! | Advanced arithmetic (M61-C) | `CMPXCHG` (`0F B0/B1`), `XADD` (`0F C0/C1`), accumulator imm32 (`05/0D/.../3D`); single-threaded, no LOCK support |
 //! | Branches | `JMP rel8/rel32` (`EB`, `E9`), `Jcc rel8/rel32` (`70..7F`, `0F 80..8F`), `JRCXZ` (`E3`), `LOOP/LOOPE/LOOPNE` (`E2/E1/E0`), `CALL rel32` (`E8`), `CALL r/m64` (`FF /2`) |
 //! | Stack | `PUSH r64` (`50+r`), `POP r64` (`58+r`), `RET` (`C3`) |
 //! | System | `NOP` (`90`), `HLT` (`F4`) |
@@ -524,14 +525,14 @@ fn mnemonic_for<M: GuestMemory>(
             Some(7) => "cmp",
             _ => return None,
         },
-        0x00 | 0x02 | 0x04 => "add",
-        0x08 | 0x0A | 0x0C => "or",
-        0x10 | 0x12 | 0x14 => "adc",
-        0x18 | 0x1A | 0x1C => "sbb",
-        0x20 | 0x22 | 0x24 => "and",
-        0x28 | 0x2A | 0x2C => "sub",
-        0x30 | 0x32 | 0x34 => "xor",
-        0x38 | 0x3A | 0x3C => "cmp",
+        0x00 | 0x02 | 0x04 | 0x05 => "add",
+        0x08 | 0x0A | 0x0C | 0x0D => "or",
+        0x10 | 0x12 | 0x14 | 0x15 => "adc",
+        0x18 | 0x1A | 0x1C | 0x1D => "sbb",
+        0x20 | 0x22 | 0x24 | 0x25 => "and",
+        0x28 | 0x2A | 0x2C | 0x2D => "sub",
+        0x30 | 0x32 | 0x34 | 0x35 => "xor",
+        0x38 | 0x3A | 0x3C | 0x3D => "cmp",
         0x01 | 0x03 => "add",
         0x11 | 0x13 => "adc",
         0x19 | 0x1B => "sbb",
@@ -556,6 +557,8 @@ fn mnemonic_for<M: GuestMemory>(
             0xAB => "bts",
             0xB3 => "btr",
             0xBB => "btc",
+            0xB0 | 0xB1 => "cmpxchg",
+            0xC0 | 0xC1 => "xadd",
             _ => return None,
         },
         0xFF => group5.unwrap_or("call"),
@@ -1255,6 +1258,107 @@ impl X64Cpu {
                         self.write_register_width(reg_field as usize, width, u64::from(index));
                         Flow::Next
                     }
+                    // CMPXCHG r/m8,r8 and r/m,r (0F B0 / B1, M61-C).
+                    // Flags come from comparing the accumulator with the
+                    // destination; on equality the source replaces the
+                    // destination, otherwise the destination replaces the
+                    // accumulator.
+                    0xB0 | 0xB1 => {
+                        let byte = second == 0xB0;
+                        let (reg_field, target) = match self.decode_target(mem, cur, rex) {
+                            Ok(v) => v,
+                            Err(flow) => return flow,
+                        };
+                        let operand_width = if byte { 1 } else { width };
+                        let dest = if byte {
+                            match self.read_byte_operand(mem, target, cur.rip, start, rex) {
+                                Ok(v) => v,
+                                Err(fault) => return Flow::Fault(fault),
+                            }
+                        } else {
+                            match self.read_target(mem, target, cur.rip, start, width) {
+                                Ok(v) => v & mask,
+                                Err(fault) => return Flow::Fault(fault),
+                            }
+                        };
+                        let accumulator = if byte {
+                            self.regs[reg::RAX] & 0xFF
+                        } else {
+                            self.regs[reg::RAX] & mask
+                        };
+                        let _ = self.alu(7, accumulator, dest, operand_width);
+                        if accumulator == dest {
+                            let source = if byte {
+                                self.read_byte_register(reg_field as usize, rex)
+                            } else {
+                                self.regs[reg_field as usize] & mask
+                            };
+                            if byte {
+                                match self
+                                    .write_byte_operand(mem, target, cur.rip, start, rex, source)
+                                {
+                                    Ok(()) => Flow::Next,
+                                    Err(fault) => Flow::Fault(fault),
+                                }
+                            } else {
+                                match self.write_target(mem, target, cur.rip, start, width, source)
+                                {
+                                    Ok(()) => Flow::Next,
+                                    Err(fault) => Flow::Fault(fault),
+                                }
+                            }
+                        } else {
+                            if byte {
+                                self.write_byte_register(reg::RAX, rex, dest);
+                            } else {
+                                self.write_register_width(reg::RAX, width, dest);
+                            }
+                            Flow::Next
+                        }
+                    }
+                    // XADD r/m8,r8 and r/m,r (0F C0 / C1, M61-C).
+                    // DEST ← DEST + SRC, SRC ← old DEST; flags from ADD.
+                    0xC0 | 0xC1 => {
+                        let byte = second == 0xC0;
+                        let (reg_field, target) = match self.decode_target(mem, cur, rex) {
+                            Ok(v) => v,
+                            Err(flow) => return flow,
+                        };
+                        let operand_width = if byte { 1 } else { width };
+                        let (dest, source) = if byte {
+                            let d = match self.read_byte_operand(mem, target, cur.rip, start, rex) {
+                                Ok(v) => v,
+                                Err(fault) => return Flow::Fault(fault),
+                            };
+                            (d, self.read_byte_register(reg_field as usize, rex))
+                        } else {
+                            let d = match self.read_target(mem, target, cur.rip, start, width) {
+                                Ok(v) => v & mask,
+                                Err(fault) => return Flow::Fault(fault),
+                            };
+                            (d, self.regs[reg_field as usize] & mask)
+                        };
+                        let sum = match self.alu(0, dest, source, operand_width) {
+                            Some(v) => v,
+                            None => return illegal(start, second, "unsupported XADD encoding"),
+                        };
+                        if byte {
+                            if let Err(fault) =
+                                self.write_byte_operand(mem, target, cur.rip, start, rex, sum)
+                            {
+                                return Flow::Fault(fault);
+                            }
+                            self.write_byte_register(reg_field as usize, rex, dest);
+                        } else {
+                            if let Err(fault) =
+                                self.write_target(mem, target, cur.rip, start, width, sum)
+                            {
+                                return Flow::Fault(fault);
+                            }
+                            self.write_register_width(reg_field as usize, width, dest);
+                        }
+                        Flow::Next
+                    }
                     // BT / BTS / BTR / BTC (0F A3 / AB / B3 / BB).
                     0xA3 | 0xAB | 0xB3 | 0xBB => {
                         let (reg_field, target) = match self.decode_target(mem, cur, rex) {
@@ -1358,8 +1462,7 @@ impl X64Cpu {
                 Flow::Next
             }
             // TEST EAX/RAX, imm32 — accumulator-implied, no ModRM byte.
-            // The byte form A8 (TEST AL, imm8) is deliberately unsupported:
-            // this CPU has no byte-width ALU and must not guess its flags.
+            // The byte form A8 is handled by the M60 byte ALU family.
             0xA9 => {
                 let lhs = self.regs[reg::RAX];
                 let immediate = match fetch_u32(mem, cur) {
@@ -1369,6 +1472,29 @@ impl X64Cpu {
                 // Index 4 (AND) defines exactly the flags TEST defines.
                 let _ = self.alu(4, lhs, immediate, width);
                 Flow::Next
+            }
+            // Accumulator ALU with imm32 (05/0D/.../3D, M61-C).
+            // The immediate is sign-extended for a 64-bit accumulator.
+            0x05 | 0x0D | 0x15 | 0x1D | 0x25 | 0x2D | 0x35 | 0x3D => {
+                let index = (opcode >> 3) & 0x7;
+                let immediate = match fetch_u32(mem, cur) {
+                    Ok(v) => v as i32 as i64 as u64,
+                    Err(flow) => return flow,
+                };
+                let carry_in = if matches!(index, 2 | 3) {
+                    self.rflags & FLAG_CF
+                } else {
+                    0
+                };
+                match self.alu_carry(index, self.regs[reg::RAX], immediate, width, carry_in) {
+                    None => illegal(start, opcode, "unsupported ALU sub-opcode"),
+                    Some(result) => {
+                        if index != 7 {
+                            self.write_register_width(reg::RAX, width, result);
+                        }
+                        Flow::Next
+                    }
+                }
             }
             // XCHG r/m8, r8 — byte exchange, no flags (M61-B).
             0x86 => {
@@ -4011,6 +4137,105 @@ mod tests {
         run(&mut cpu, &mut mem, 12);
         assert_eq!(mem.read_u64(addr), Some(1u64 << 12));
         assert_ne!(cpu.rflags & FLAG_CF, 0, "BT reports the stored bit");
+    }
+
+    // ---- M61-C: CMPXCHG / XADD / accumulator immediates -------------------
+
+    #[test]
+    fn cmpxchg_updates_on_equality_and_loads_accumulator_otherwise() {
+        // mov eax,5 ; mov ecx,5 ; mov edx,9 ; cmpxchg ecx,edx
+        let code = [
+            0xB8, 5, 0, 0, 0, //     mov eax, 5
+            0xB9, 5, 0, 0, 0, //     mov ecx, 5
+            0xBA, 9, 0, 0, 0, //     mov edx, 9
+            0x0F, 0xB1, 0xD1, //     cmpxchg ecx, edx
+            0xF4,
+        ];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 10);
+        assert_eq!(
+            cpu.regs[reg::RCX],
+            9,
+            "source replaces matching destination"
+        );
+        assert_eq!(cpu.regs[reg::RAX], 5);
+        assert_ne!(cpu.rflags & FLAG_ZF, 0);
+
+        // mov eax,1 ; mov ecx,7 ; mov edx,9 ; cmpxchg ecx,edx
+        let code = [
+            0xB8, 1, 0, 0, 0, 0xB9, 7, 0, 0, 0, 0xBA, 9, 0, 0, 0, 0x0F, 0xB1, 0xD1, 0xF4,
+        ];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 10);
+        assert_eq!(cpu.regs[reg::RCX], 7, "mismatch leaves destination alone");
+        assert_eq!(cpu.regs[reg::RAX], 7, "mismatch loads accumulator");
+        assert_eq!(cpu.rflags & FLAG_ZF, 0);
+    }
+
+    #[test]
+    fn cmpxchg_and_xadd_work_on_memory_operands() {
+        let addr = 0x1_0200u64;
+        let code = [
+            0xB8, 5, 0, 0, 0, //             mov eax, 5
+            0xBA, 9, 0, 0, 0, //             mov edx, 9
+            0x48, 0xB9, 0x00, 0x02, 0x01, 0, 0, 0, 0, 0, // mov rcx, addr
+            0xC7, 0x01, 5, 0, 0, 0, //       mov dword [rcx], 5
+            0x0F, 0xB1, 0x11, //             cmpxchg dword [rcx], edx
+            0xF4,
+        ];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 12);
+        assert_eq!(mem.read_u64(addr), Some(9), "memory destination updated");
+        assert_ne!(cpu.rflags & FLAG_ZF, 0);
+
+        let code = [
+            0x48, 0xB9, 0x00, 0x02, 0x01, 0, 0, 0, 0, 0, // mov rcx, addr
+            0xC7, 0x01, 7, 0, 0, 0, //       mov dword [rcx], 7
+            0xBA, 3, 0, 0, 0, //             mov edx, 3
+            0x0F, 0xC1, 0x11, //             xadd dword [rcx], edx
+            0xF4,
+        ];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 12);
+        assert_eq!(mem.read_u64(addr), Some(10), "DEST becomes DEST+SRC");
+        assert_eq!(cpu.regs[reg::RDX], 7, "SRC becomes old DEST");
+    }
+
+    #[test]
+    fn xadd_registers_set_flags_from_the_addition() {
+        // mov ecx,7 ; mov edx,3 ; xadd ecx,edx -> ECX=10, EDX=7
+        let code = [0xB9, 7, 0, 0, 0, 0xBA, 3, 0, 0, 0, 0x0F, 0xC1, 0xD1, 0xF4];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 10);
+        assert_eq!(cpu.regs[reg::RCX], 10);
+        assert_eq!(cpu.regs[reg::RDX], 7);
+        assert_eq!(cpu.rflags & (FLAG_ZF | FLAG_SF | FLAG_CF | FLAG_OF), 0);
+    }
+
+    #[test]
+    fn accumulator_immediate_forms_sign_extend_in_64_bit_mode() {
+        // mov eax,1 ; add eax,0x10 ; and eax,0x0F ; cmp eax,1
+        let code = [
+            0xB8, 0x01, 0, 0, 0, //       mov eax, 1
+            0x05, 0x10, 0, 0, 0, //       add eax, 0x10
+            0x25, 0x0F, 0, 0, 0, //       and eax, 0x0F
+            0x3D, 0x01, 0, 0, 0, //       cmp eax, 1
+            0xF4,
+        ];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 10);
+        assert_eq!(cpu.regs[reg::RAX], 1);
+        assert_ne!(cpu.rflags & FLAG_ZF, 0);
+
+        // mov rax,0 ; add rax,0xFFFFFFFF -> sign-extended to all ones
+        let code = [
+            0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, // mov rax, 0
+            0x48, 0x05, 0xFF, 0xFF, 0xFF, 0xFF, //  add rax, -1 (imm32)
+            0xF4,
+        ];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], u64::MAX);
     }
 
     #[test]
