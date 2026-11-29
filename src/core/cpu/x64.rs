@@ -29,6 +29,7 @@
 //! | Compare | `TEST r/m, r` (`85`) |
 //! | M48 integer | `NOT` (`F7 /2`), `NEG` (`F7 /3`), `IMUL` (`6B /r ib`, `69 /r id`, `0F AF /r`), `CMOVcc` (`0F 40..4F /r`), `XCHG r/m, r` (`87 /r`), `CBW/CWDE/CDQE` (`98`), `CWD/CDQ/CQO` (`99`) |
 //! | M49 integer | `MOVSXD` (`63 /r`), `TEST EAX/RAX, imm32` (`A9`), `BSWAP r32/r64` (`0F C8..CF`) |
+//! | M61 multiply/divide | `MUL` (`F6/F7 /4`), `IMUL` (`/5`), `DIV` (`/6`), `IDIV` (`/7`) on 8/32/64-bit operands; quotient overflow and divide-by-zero raise `CpuFault::DivideError` |
 //! | Shifts (M42) | `SHL r/m, imm8` (`C1 /4`), `SHR r/m, imm8` (`C1 /5`), by 1 (`D1 /4,/5`) and by CL (`D3 /4,/5`); 32/64-bit, Intel count masking |
 //! | Branches | `JMP rel8/rel32` (`EB`, `E9`), `Jcc rel8/rel32` (`70..7F`, `0F 80..8F`), `JRCXZ` (`E3`), `LOOP/LOOPE/LOOPNE` (`E2/E1/E0`), `CALL rel32` (`E8`), `CALL r/m64` (`FF /2`) |
 //! | Stack | `PUSH r64` (`50+r`), `POP r64` (`58+r`), `RET` (`C3`) |
@@ -37,7 +38,7 @@
 //! Addressing modes: register, `[reg]`, `[reg+disp8/32]`, SIB
 //! (`[reg+index*scale+disp]`) and RIP-relative. Byte operands are supported
 //! for the MOV/ALU/TEST family above (M60); 16-bit operands (`0x66`
-//! prefix), byte shifts, byte `XCHG`/`INC`/`DEC`/`MUL`, SAR (`/7`),
+//! prefix), byte shifts, byte `XCHG`/`INC`/`DEC`, SAR (`/7`),
 //! `INT`/`INT3` and far jumps are **not** implemented and fault explicitly.
 //! `LEA` is implemented (`8D /r`) and does not access memory.
 //!
@@ -203,6 +204,12 @@ pub enum CpuFault {
         /// Address of the faulting instruction.
         rip: u64,
     },
+    /// Sixteen-bit divide error: divisor zero or quotient overflow
+    /// (`#DE`). This is a guest exception, never a host panic.
+    DivideError {
+        /// Address of the faulting instruction.
+        rip: u64,
+    },
 }
 
 /// Configured guest stack bounds `[bottom, top)` in guest virtual address space.
@@ -280,6 +287,9 @@ impl fmt::Display for CpuFault {
                 f,
                 "misaligned guest stack rsp={rsp:#x} (required {required_align}-byte alignment, instruction at {rip:#x})"
             ),
+            Self::DivideError { rip } => {
+                write!(f, "guest divide error (#DE) at {rip:#x}")
+            }
         }
     }
 }
@@ -477,6 +487,15 @@ fn mnemonic_for<M: GuestMemory>(
         0x8D => "lea",
         0xC6 => "mov",
         0xC7 => group3.unwrap_or("mov"),
+        0xF6 | 0xF7 => match sub(modrm) {
+            Some(2) => "not",
+            Some(3) => "neg",
+            Some(4) => "mul",
+            Some(5) => "imul",
+            Some(6) => "div",
+            Some(7) => "idiv",
+            _ => return None,
+        },
         0x84 => "test",
         0xA8 => "test",
         0x85 => "test",
@@ -1266,18 +1285,29 @@ impl X64Cpu {
                 self.regs[reg_field as usize] = self.imul(source, immediate, width);
                 Flow::Next
             }
-            // Group 3: NOT /2 and NEG /3 (M48.1). Other group-3 operations
-            // remain unsupported and fault explicitly.
+            // Group 3: NOT /2, NEG /3 and MUL/IMUL/DIV/IDIV /4../7 (M61-A).
+            // Unsupported sub-opcodes still fault explicitly.
             0xF7 => {
                 let (reg_field, target) = match self.decode_target(mem, cur, rex) {
                     Ok(v) => v,
                     Err(flow) => return flow,
                 };
+                let selector = reg_field & 0x7;
+                if (4..=7).contains(&selector) {
+                    let operand = match self.read_sized(mem, target, cur.rip, start, width) {
+                        Ok(v) => v,
+                        Err(fault) => return Flow::Fault(fault),
+                    };
+                    return match self.group3_mul_div(selector, operand, width, start) {
+                        Ok(()) => Flow::Next,
+                        Err(fault) => Flow::Fault(fault),
+                    };
+                }
                 let old = match self.read_target(mem, target, cur.rip, start, width) {
                     Ok(v) => v,
                     Err(fault) => return Flow::Fault(fault),
                 };
-                let result = match reg_field {
+                let result = match selector {
                     // NOT: bitwise complement, no flags.
                     2 => !old & mask,
                     // NEG: 0 - old using the existing SUB flag path, which
@@ -1286,15 +1316,37 @@ impl X64Cpu {
                         Some(v) => v,
                         None => return illegal(start, opcode, "unsupported NEG encoding"),
                     },
-                    _ => {
-                        return illegal(
-                            start,
-                            opcode,
-                            "group 3: only /2 NOT and /3 NEG are implemented",
-                        )
-                    }
+                    _ => return illegal(
+                        start,
+                        opcode,
+                        "group 3: only /2 NOT, /3 NEG and /4../7 MUL/IMUL/DIV/IDIV are implemented",
+                    ),
                 };
                 match self.write_target(mem, target, cur.rip, start, width, result) {
+                    Ok(()) => Flow::Next,
+                    Err(fault) => Flow::Fault(fault),
+                }
+            }
+            // Byte group 3: /4 MUL, /5 IMUL, /6 DIV, /7 IDIV (M61-A).
+            // /0 TEST imm8 and the remaining sub-opcodes stay unsupported.
+            0xF6 => {
+                let (reg_field, target) = match self.decode_target(mem, cur, rex) {
+                    Ok(v) => v,
+                    Err(flow) => return flow,
+                };
+                let selector = reg_field & 0x7;
+                if !(4..=7).contains(&selector) {
+                    return illegal(
+                        start,
+                        opcode,
+                        "byte group 3: only /4../7 MUL/IMUL/DIV/IDIV are implemented",
+                    );
+                }
+                let operand = match self.read_byte_operand(mem, target, cur.rip, start, rex) {
+                    Ok(v) => v,
+                    Err(fault) => return Flow::Fault(fault),
+                };
+                match self.group3_mul_div(selector, operand, 1, start) {
                     Ok(()) => Flow::Next,
                     Err(fault) => Flow::Fault(fault),
                 }
@@ -2022,6 +2074,272 @@ impl X64Cpu {
             )
         };
         (cf, pf, af, zf, sf, of)
+    }
+
+    /// Write the low/high halves of a MUL/IMUL result to RAX/RDX.
+    ///
+    /// 8-bit results occupy AX only; 16-bit results preserve the upper
+    /// 48 bits of RAX/RDX; 32-bit results zero-extend; 64-bit results
+    /// replace the registers entirely.
+    fn write_product(&mut self, width: u8, lo: u64, hi: u64) {
+        match width {
+            1 => {
+                let ax = (lo as u16) | ((hi as u16) << 8);
+                self.regs[reg::RAX] = (self.regs[reg::RAX] & !0xFFFF) | u64::from(ax);
+            }
+            2 => {
+                self.regs[reg::RAX] = (self.regs[reg::RAX] & !0xFFFF) | (lo & 0xFFFF);
+                self.regs[reg::RDX] = (self.regs[reg::RDX] & !0xFFFF) | (hi & 0xFFFF);
+            }
+            4 => {
+                self.regs[reg::RAX] = lo & u32::MAX as u64;
+                self.regs[reg::RDX] = hi & u32::MAX as u64;
+            }
+            _ => {
+                self.regs[reg::RAX] = lo;
+                self.regs[reg::RDX] = hi;
+            }
+        }
+    }
+
+    /// Write a DIV/IDIV quotient and remainder to the architectural
+    /// destinations (AL/AH, AX/DX, EAX/EDX or RAX/RDX).
+    fn write_quotient(&mut self, width: u8, quotient: u64, remainder: u64) {
+        match width {
+            1 => {
+                self.regs[reg::RAX] =
+                    (self.regs[reg::RAX] & !0xFFFF) | (quotient & 0xFF) | ((remainder & 0xFF) << 8);
+            }
+            2 => {
+                self.regs[reg::RAX] = (self.regs[reg::RAX] & !0xFFFF) | (quotient & 0xFFFF);
+                self.regs[reg::RDX] = (self.regs[reg::RDX] & !0xFFFF) | (remainder & 0xFFFF);
+            }
+            4 => {
+                self.regs[reg::RAX] = quotient & u32::MAX as u64;
+                self.regs[reg::RDX] = remainder & u32::MAX as u64;
+            }
+            _ => {
+                self.regs[reg::RAX] = quotient;
+                self.regs[reg::RDX] = remainder;
+            }
+        }
+    }
+
+    /// MUL/IMUL define CF and OF only (both set when the result does not
+    /// fit the destination); all other flags are architecturally
+    /// undefined and are deliberately left unchanged.
+    fn set_product_flags(&mut self, overflow: bool) {
+        self.rflags &= !(FLAG_CF | FLAG_OF);
+        if overflow {
+            self.rflags |= FLAG_CF | FLAG_OF;
+        }
+    }
+
+    /// Execute one-operand `MUL` /4, `IMUL` /5, `DIV` /6 or `IDIV` /7
+    /// from group 3 (`F6` for bytes, `F7` for 16/32/64-bit operands).
+    ///
+    /// All products and quotients use `u128`/`i128` intermediates, so no
+    /// host overflow or panic can occur. Both divide-error conditions are
+    /// reported as a structured [`CpuFault::DivideError`], never as a
+    /// wrapped result.
+    fn group3_mul_div(
+        &mut self,
+        selector: u8,
+        operand: u64,
+        width: u8,
+        rip: u64,
+    ) -> Result<(), CpuFault> {
+        match selector {
+            4 => {
+                let (lo, hi) = match width {
+                    1 => {
+                        let p = u16::from(self.regs[reg::RAX] as u8) * u16::from(operand as u8);
+                        (u64::from(p), u64::from(p >> 8))
+                    }
+                    2 => {
+                        let p = u32::from(self.regs[reg::RAX] as u16) * u32::from(operand as u16);
+                        (u64::from(p), u64::from(p >> 16))
+                    }
+                    4 => {
+                        let p = u64::from(self.regs[reg::RAX] as u32) * u64::from(operand as u32);
+                        (p, p >> 32)
+                    }
+                    _ => {
+                        let p = u128::from(self.regs[reg::RAX]) * u128::from(operand);
+                        (p as u64, (p >> 64) as u64)
+                    }
+                };
+                self.write_product(width, lo, hi);
+                let overflow = hi != 0;
+                self.set_product_flags(overflow);
+                Ok(())
+            }
+            5 => {
+                let (lo, hi, overflow) = match width {
+                    1 => {
+                        let a = i128::from(self.regs[reg::RAX] as u8 as i8);
+                        let b = i128::from(operand as u8 as i8);
+                        let p = a * b;
+                        (
+                            p as u16 as u64,
+                            0,
+                            p < i16::MIN as i128 || p > i16::MAX as i128,
+                        )
+                    }
+                    2 => {
+                        let a = i128::from(self.regs[reg::RAX] as u16 as i16);
+                        let b = i128::from(operand as u16 as i16);
+                        let p = a * b;
+                        (
+                            p as u16 as u64,
+                            (p as u32 >> 16) as u64,
+                            p < i16::MIN as i128 || p > i16::MAX as i128,
+                        )
+                    }
+                    4 => {
+                        let a = i128::from(self.regs[reg::RAX] as u32 as i32);
+                        let b = i128::from(operand as u32 as i32);
+                        let p = a * b;
+                        (
+                            p as u32 as u64,
+                            p as u64 >> 32,
+                            p < i32::MIN as i128 || p > i32::MAX as i128,
+                        )
+                    }
+                    _ => {
+                        let a = i128::from(self.regs[reg::RAX] as i64);
+                        let b = i128::from(operand as i64);
+                        let p = a.wrapping_mul(b);
+                        (
+                            p as u64,
+                            (p as u128 >> 64) as u64,
+                            p < i64::MIN as i128 || p > i64::MAX as i128,
+                        )
+                    }
+                };
+                self.write_product(width, lo, hi);
+                self.set_product_flags(overflow);
+                Ok(())
+            }
+            6 => {
+                let (quotient, remainder) = match width {
+                    1 => {
+                        let dividend = self.regs[reg::RAX] & 0xFFFF;
+                        let divisor = operand & 0xFF;
+                        if divisor == 0 {
+                            return Err(CpuFault::DivideError { rip });
+                        }
+                        let q = dividend / divisor;
+                        if q > 0xFF {
+                            return Err(CpuFault::DivideError { rip });
+                        }
+                        (q, dividend % divisor)
+                    }
+                    2 => {
+                        let dividend =
+                            ((self.regs[reg::RDX] & 0xFFFF) << 16) | (self.regs[reg::RAX] & 0xFFFF);
+                        let divisor = operand & 0xFFFF;
+                        if divisor == 0 {
+                            return Err(CpuFault::DivideError { rip });
+                        }
+                        let q = dividend / divisor;
+                        if q > 0xFFFF {
+                            return Err(CpuFault::DivideError { rip });
+                        }
+                        (q, dividend % divisor)
+                    }
+                    4 => {
+                        let dividend = ((self.regs[reg::RDX] as u32 as u64) << 32)
+                            | (self.regs[reg::RAX] as u32 as u64);
+                        let divisor = operand as u32 as u64;
+                        if divisor == 0 {
+                            return Err(CpuFault::DivideError { rip });
+                        }
+                        let q = dividend / divisor;
+                        if q > u32::MAX as u64 {
+                            return Err(CpuFault::DivideError { rip });
+                        }
+                        (q, dividend % divisor)
+                    }
+                    _ => {
+                        let dividend = (u128::from(self.regs[reg::RDX]) << 64)
+                            | u128::from(self.regs[reg::RAX]);
+                        let divisor = u128::from(operand);
+                        if divisor == 0 {
+                            return Err(CpuFault::DivideError { rip });
+                        }
+                        let q = dividend / divisor;
+                        if q > u64::MAX as u128 {
+                            return Err(CpuFault::DivideError { rip });
+                        }
+                        (q as u64, (dividend % divisor) as u64)
+                    }
+                };
+                self.write_quotient(width, quotient, remainder);
+                Ok(())
+            }
+            7 => {
+                let (quotient, remainder) = match width {
+                    1 => {
+                        let dividend = i128::from(self.regs[reg::RAX] as u16 as i16);
+                        let divisor = i128::from(operand as u8 as i8);
+                        if divisor == 0 {
+                            return Err(CpuFault::DivideError { rip });
+                        }
+                        let q = dividend / divisor;
+                        if !(-128..=127).contains(&q) {
+                            return Err(CpuFault::DivideError { rip });
+                        }
+                        (q as u16 as u64, (dividend % divisor) as u16 as u64)
+                    }
+                    2 => {
+                        let dividend = i128::from(self.regs[reg::RDX] as u16 as i16) * 65536
+                            + i128::from(self.regs[reg::RAX] as u16 as i16);
+                        let divisor = i128::from(operand as u16 as i16);
+                        if divisor == 0 {
+                            return Err(CpuFault::DivideError { rip });
+                        }
+                        let q = dividend / divisor;
+                        if !(-32768..=32767).contains(&q) {
+                            return Err(CpuFault::DivideError { rip });
+                        }
+                        (q as u16 as u64, (dividend % divisor) as u16 as u64)
+                    }
+                    4 => {
+                        let dividend = ((i128::from(self.regs[reg::RDX] as u32 as i32)) << 32)
+                            | i128::from(self.regs[reg::RAX] as u32);
+                        let divisor = i128::from(operand as u32 as i32);
+                        if divisor == 0 {
+                            return Err(CpuFault::DivideError { rip });
+                        }
+                        let q = dividend / divisor;
+                        if q < i32::MIN as i128 || q > i32::MAX as i128 {
+                            return Err(CpuFault::DivideError { rip });
+                        }
+                        (q as u32 as u64, (dividend % divisor) as u32 as u64)
+                    }
+                    _ => {
+                        // Reinterpret the 128-bit dividend as signed
+                        // two's complement (the architectural DX:AX rule).
+                        let dividend = ((u128::from(self.regs[reg::RDX]) << 64)
+                            | u128::from(self.regs[reg::RAX]))
+                            as i128;
+                        let divisor = i128::from(operand as i64);
+                        if divisor == 0 || (dividend == i128::MIN && divisor == -1) {
+                            return Err(CpuFault::DivideError { rip });
+                        }
+                        let q = dividend / divisor;
+                        if q < i64::MIN as i128 || q > i64::MAX as i128 {
+                            return Err(CpuFault::DivideError { rip });
+                        }
+                        (q as u64, (dividend % divisor) as u64)
+                    }
+                };
+                self.write_quotient(width, quotient, remainder);
+                Ok(())
+            }
+            _ => unreachable!("group3_mul_div only called for /4../7"),
+        }
     }
 
     /// Write the six arithmetic flags, preserving the reserved bit and
@@ -3036,8 +3354,9 @@ mod tests {
 
     #[test]
     fn unimplemented_group_three_subops_still_fault() {
-        // mov eax,1 ; mul eax (F7 /4) must remain an explicit fault.
-        let (mut cpu, mut mem) = machine(&[0xB8, 1, 0, 0, 0, 0xF7, 0xE0]);
+        // mov eax,1 ; F7 /1 is not an architectural group-3 operation.
+        // (/4../7 MUL/IMUL/DIV/IDIV are implemented in M61-A.)
+        let (mut cpu, mut mem) = machine(&[0xB8, 1, 0, 0, 0, 0xF7, 0xC8]);
         let outcomes = run(&mut cpu, &mut mem, 5);
         assert!(matches!(
             outcomes.last(),
@@ -3178,5 +3497,133 @@ mod tests {
             cpu.step(&mut mem),
             StepOutcome::Fault(CpuFault::IllegalInstruction { opcode: 0xC0, .. })
         ));
+    }
+
+    // ---- M61-A: one-operand MUL / IMUL / DIV / IDIV ----------------------
+
+    #[test]
+    fn mul_8bit_writes_ax_and_sets_flags_only_on_overflow() {
+        // mov al, 0x10 ; mov bl, 0x10 ; mul bl -> AX = 0x0100
+        let code = [0xB0, 0x10, 0xB3, 0x10, 0xF6, 0xE3, 0xF4];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX] & 0xFFFF, 0x0100);
+        assert_ne!(cpu.rflags & FLAG_CF, 0, "high byte non-zero sets CF");
+        assert_ne!(cpu.rflags & FLAG_OF, 0);
+
+        let code = [0xB0, 0x02, 0xB3, 0x03, 0xF6, 0xE3, 0xF4];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX] & 0xFFFF, 0x0006);
+        assert_eq!(cpu.rflags & (FLAG_CF | FLAG_OF), 0);
+    }
+
+    #[test]
+    fn imul_8bit_is_signed() {
+        // mov al, -1 ; mov bl, -2 ; imul bl -> AX = 2
+        let code = [0xB0, 0xFF, 0xB3, 0xFE, 0xF6, 0xEB, 0xF4];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX] & 0xFFFF, 2);
+        assert_eq!(cpu.rflags & (FLAG_CF | FLAG_OF), 0);
+    }
+
+    #[test]
+    fn mul_wide_uses_edx_eax_or_rdx_rax() {
+        // mov eax, 0xFFFFFFFF ; mov ecx, 2 ; mul ecx -> EDX:EAX = 0x1_FFFFFFFE
+        let code = [
+            0xB8, 0xFF, 0xFF, 0xFF, 0xFF, // mov eax, -1
+            0xB9, 0x02, 0x00, 0x00, 0x00, // mov ecx, 2
+            0xF7, 0xE1, //             mul ecx
+            0xF4, //                   hlt
+        ];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 0xFFFF_FFFE);
+        assert_eq!(cpu.regs[reg::RDX], 1);
+        assert_ne!(cpu.rflags & (FLAG_CF | FLAG_OF), 0);
+
+        // mov rax, 2^32 ; mov rcx, 2^32 ; mul rcx -> RDX:RAX = 2^64
+        let code = [
+            0x48, 0xB8, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, // mov rax, 2^32
+            0x48, 0xB9, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, // mov rcx, 2^32
+            0x48, 0xF7, 0xE1, // mul rcx
+            0xF4, //             hlt
+        ];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 0);
+        assert_eq!(cpu.regs[reg::RDX], 1);
+        assert_ne!(cpu.rflags & (FLAG_CF | FLAG_OF), 0);
+    }
+
+    #[test]
+    fn div_8bit_returns_quotient_in_al_and_remainder_in_ah() {
+        // mov eax, 23 ; mov bl, 5 ; div bl -> AL=4, AH=3
+        let code = [0xB8, 0x17, 0x00, 0x00, 0x00, 0xB3, 0x05, 0xF6, 0xF3, 0xF4];
+        let (mut cpu, mut mem) = machine(&code);
+        let flags_before = cpu.rflags;
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX] & 0xFFFF, 0x0304);
+        assert_eq!(
+            cpu.rflags, flags_before,
+            "DIV leaves flags undefined/unchanged"
+        );
+    }
+
+    #[test]
+    fn idiv_signed_uses_truncating_quotient_and_signed_remainder() {
+        // mov eax, -10 (AX=0xFFF6) ; mov bl, 3 ; idiv bl -> AL=-3, AH=-1
+        let code = [0xB8, 0xF6, 0xFF, 0x00, 0x00, 0xB3, 0x03, 0xF6, 0xFB, 0xF4];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX] & 0xFFFF, 0xFFFD);
+    }
+
+    #[test]
+    fn divide_errors_are_structured_faults_not_host_panics() {
+        // Divide by zero (8-bit).
+        let (mut cpu, mut mem) = machine(&[0xB8, 0x17, 0, 0, 0, 0xB3, 0x00, 0xF6, 0xF3]);
+        let outcomes = run(&mut cpu, &mut mem, 8);
+        assert!(matches!(
+            outcomes.last(),
+            Some(StepOutcome::Fault(CpuFault::DivideError { .. }))
+        ));
+        assert_eq!(
+            cpu.instructions, 2,
+            "the faulting instruction did not retire"
+        );
+
+        // Quotient overflow: AX=0x0200 / BL=1 -> 512 does not fit AL.
+        let (mut cpu, mut mem) = machine(&[0xB8, 0x00, 0x02, 0, 0, 0xB3, 0x01, 0xF6, 0xF3]);
+        let outcomes = run(&mut cpu, &mut mem, 8);
+        assert!(matches!(
+            outcomes.last(),
+            Some(StepOutcome::Fault(CpuFault::DivideError { .. }))
+        ));
+
+        // Signed quotient overflow: AX=-32768 / BL=-1 -> +32768.
+        let (mut cpu, mut mem) = machine(&[0xB8, 0x00, 0x80, 0, 0, 0xB3, 0xFF, 0xF6, 0xFB]);
+        let outcomes = run(&mut cpu, &mut mem, 8);
+        assert!(matches!(
+            outcomes.last(),
+            Some(StepOutcome::Fault(CpuFault::DivideError { .. }))
+        ));
+    }
+
+    #[test]
+    fn mul_reads_a_memory_operand_without_changing_it() {
+        // mov al, 3 ; mov rbx, addr ; mul byte [rbx] -> AX = 21
+        let code = [
+            0xB0, 0x03, //                             mov al, 3
+            0x48, 0xBB, 0x00, 0x02, 0x01, 0, 0, 0, 0, 0, // mov rbx, base+0x200
+            0xF6, 0x23, //                             mul byte [rbx]
+            0xF4, //                                   hlt
+        ];
+        let (mut cpu, mut mem) = machine(&code);
+        assert!(mem.write_u64(mem.base + 0x200, 7));
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX] & 0xFFFF, 21);
+        assert_eq!(mem.read_u64(mem.base + 0x200), Some(7));
     }
 }

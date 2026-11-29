@@ -879,6 +879,55 @@ pub fn synthetic_byte_ops_guest() -> Vec<u8> {
     bytes
 }
 
+/// Successful exit marker written to `RAX` by the M61-A mul/div guest.
+pub const SYNTHETIC_MULDIV_RESULT: u64 = 0x4D61;
+
+/// Entry code of the M61-A multiply/divide guest (RVA `0x1000`).
+///
+/// | Offset | Encoding | Meaning |
+/// |---|---|---|
+/// | 0x00 | `B8 17 00 00 00` | `mov eax, 23` |
+/// | 0x05 | `B9 05 00 00 00` | `mov ecx, 5` |
+/// | 0x0A | `F7 F1` | `div ecx` → `EAX=4`, `EDX=3` |
+/// | 0x0C | `83 F8 04` | `cmp eax, 4` |
+/// | 0x0F | `75 16` | `jne` failure (0x27) |
+/// | 0x11 | `83 FA 03` | `cmp edx, 3` |
+/// | 0x14 | `75 11` | `jne` failure |
+/// | 0x16 | `F7 E1` | `mul ecx` → `EAX=20`, `EDX=0` |
+/// | 0x18 | `83 F8 14` | `cmp eax, 20` |
+/// | 0x1B | `75 0A` | `jne` failure |
+/// | 0x1D | `85 D2` | `test edx, edx` |
+/// | 0x1F | `75 06` | `jnz` failure |
+/// | 0x21 | `B8 61 4D 00 00` | `mov eax, 0x4D61` (success) |
+/// | 0x26 | `C3` | `ret` |
+/// | 0x27 | `B8 00 00 00 00` | failure: `mov eax, 0` |
+/// | 0x2C | `C3` | `ret` |
+pub const SYNTHETIC_MULDIV_CODE: &[u8] = &[
+    0xB8, 0x17, 0x00, 0x00, 0x00, // mov eax, 23
+    0xB9, 0x05, 0x00, 0x00, 0x00, // mov ecx, 5
+    0xF7, 0xF1, //                   div ecx
+    0x83, 0xF8, 0x04, //             cmp eax, 4
+    0x75, 0x16, //                   jne failure
+    0x83, 0xFA, 0x03, //             cmp edx, 3
+    0x75, 0x11, //                   jne failure
+    0xF7, 0xE1, //                   mul ecx
+    0x83, 0xF8, 0x14, //             cmp eax, 20
+    0x75, 0x0A, //                   jne failure
+    0x85, 0xD2, //                   test edx, edx
+    0x75, 0x06, //                   jnz failure
+    0xB8, 0x61, 0x4D, 0x00, 0x00, // mov eax, 0x4D61 (success)
+    0xC3, //                         ret
+    0xB8, 0x00, 0x00, 0x00, 0x00, // failure: mov eax, 0
+    0xC3, //                         ret
+];
+
+/// Build the M61-A multiply/divide guest.
+pub fn synthetic_muldiv_guest() -> Vec<u8> {
+    let mut bytes = synthetic_pe_calling("xmem.dll", "XMemAlloc");
+    bytes[0x400..0x400 + SYNTHETIC_MULDIV_CODE.len()].copy_from_slice(SYNTHETIC_MULDIV_CODE);
+    bytes
+}
+
 pub fn synthetic_pe_calling(module: &str, symbol: &str) -> Vec<u8> {
     assert!(
         module.len() <= 15,

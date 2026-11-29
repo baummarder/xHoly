@@ -923,6 +923,7 @@ fn fault_rip(fault: &CpuFault) -> u64 {
         CpuFault::StackOverflow { rip, .. } => *rip,
         CpuFault::StackUnderflow { rip, .. } => *rip,
         CpuFault::MisalignedStack { rip, .. } => *rip,
+        CpuFault::DivideError { rip } => *rip,
     }
 }
 
