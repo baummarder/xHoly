@@ -35,6 +35,7 @@
 //! | Bit ops (M61-B) | `BSF`/`BSR` (`0F BC/BD`), `BT`/`BTS`/`BTR`/`BTC` (`0F A3/AB/B3/BB`) with register and memory bit strings |
 //! | Advanced arithmetic (M61-C) | `CMPXCHG` (`0F B0/B1`), `XADD` (`0F C0/C1`), accumulator imm32 (`05/0D/.../3D`); single-threaded, no LOCK support |
 //! | Operand size (M61-D) | `0x66` selects 16-bit operands for MOV/ALU/TEST/MUL/IMUL/DIV/IDIV/INC/DEC/shifts/rotates/XCHG/CMPXCHG/XADD/bit ops; `REX.W` overrides; 16-bit PUSH/CALL fault explicitly |
+//! | Virtual environment (M61-E) | deterministic `CPUID` (`0F A2`) leaves 0/1, `RDTSC` (`0F 31`) from retired instructions, `CLC`/`STC`/`CMC`/`CLD`/`STD`, guest-only FS/GS segment bases |
 //! | Branches | `JMP rel8/rel32` (`EB`, `E9`), `Jcc rel8/rel32` (`70..7F`, `0F 80..8F`), `JRCXZ` (`E3`), `LOOP/LOOPE/LOOPNE` (`E2/E1/E0`), `CALL rel32` (`E8`), `CALL r/m64` (`FF /2`) |
 //! | Stack | `PUSH r64` (`50+r`), `POP r64` (`58+r`), `RET` (`C3`) |
 //! | System | `NOP` (`90`), `HLT` (`F4`) |
@@ -51,8 +52,9 @@
 //! # Flags
 //!
 //! `CF`, `PF`, `AF`, `ZF`, `SF` and `OF` are modelled for arithmetic
-//! operations (M43 added PF/AF and JP/JNP). `DF`, `IF` and `TF` are not
-//! modelled. `FLAG_RESERVED` (bit 1) is always set.
+//! operations (M43 added PF/AF and JP/JNP). `DF` is modelled as guest
+//! state since M61-E, but no string instruction consumes it yet.
+//! `IF` and `TF` are not modelled. `FLAG_RESERVED` (bit 1) is always set.
 //!
 //! # Calling-convention seam
 //!
@@ -384,6 +386,8 @@ enum Flow {
 struct Cursor {
     rip: u64,
     start: u64,
+    /// Segment base selected by an FS/GS override for this instruction.
+    seg_base: u64,
 }
 
 /// A decoded operand: either a register or a memory address.
@@ -492,6 +496,11 @@ fn mnemonic_for<M: GuestMemory>(
     Some(match opcode {
         0x90 => "nop",
         0xF4 => "hlt",
+        0xF5 => "cmc",
+        0xF8 => "clc",
+        0xF9 => "stc",
+        0xFC => "cld",
+        0xFD => "std",
         0xC3 => "ret",
         0xE3 => "jrcxz",
         0xE2 => "loop",
@@ -580,6 +589,8 @@ fn mnemonic_for<M: GuestMemory>(
             0xBB => "btc",
             0xB0 | 0xB1 => "cmpxchg",
             0xC0 | 0xC1 => "xadd",
+            0xA2 => "cpuid",
+            0x31 => "rdtsc",
             _ => return None,
         },
         0xFF => group5.unwrap_or("call"),
@@ -629,7 +640,39 @@ pub struct X64Cpu {
     /// Mnemonic of the most recently decoded instruction (M35 trace data).
     /// A `&'static str` chosen by the decoder; no guest bytes are stored.
     last_mnemonic: &'static str,
+    /// Direction flag for guest string operations (M61-E). No string
+    /// instruction is implemented yet, so this is state only.
+    df: bool,
+    /// Guest FS segment base (M61-E). Never derived from host TLS.
+    fs_base: u64,
+    /// Guest GS segment base (M61-E). Never derived from host TLS.
+    gs_base: u64,
 }
+
+/// Deterministic virtual CPU identity exposed by `CPUID`.
+///
+/// This is a fixed guest model, not a copy of the host's CPUID. It
+/// advertises no SIMD or optional features because the interpreter
+/// does not implement them.
+pub struct VirtualCpuId {
+    /// Highest standard leaf implemented (leaves 0 and 1).
+    pub max_standard_leaf: u32,
+    /// Synthetic family/model/stepping signature for leaf 1 in EAX.
+    pub signature: u32,
+    /// Vendor string chunks returned in EBX, EDX, ECX for leaf 0.
+    pub vendor: [u32; 3],
+}
+
+/// The single authoritative virtual CPU model (M61-E).
+pub const VIRTUAL_CPU_ID: VirtualCpuId = VirtualCpuId {
+    max_standard_leaf: 1,
+    signature: 0x0006_0A00,
+    vendor: [
+        u32::from_le_bytes(*b"xHol"),
+        u32::from_le_bytes(*b"yVir"),
+        u32::from_le_bytes(*b"tual"),
+    ],
+};
 
 impl Default for X64Cpu {
     fn default() -> Self {
@@ -650,7 +693,41 @@ impl X64Cpu {
             hle_targets: BTreeSet::new(),
             stack_bounds: None,
             last_mnemonic: "?",
+            df: false,
+            fs_base: 0,
+            gs_base: 0,
         }
+    }
+
+    /// Configure the guest FS segment base (never the host FS).
+    pub fn set_fs_base(&mut self, base: u64) {
+        self.fs_base = base;
+    }
+
+    /// Configure the guest GS segment base (never the host GS).
+    pub fn set_gs_base(&mut self, base: u64) {
+        self.gs_base = base;
+    }
+
+    /// Current guest FS base.
+    pub fn fs_base(&self) -> u64 {
+        self.fs_base
+    }
+
+    /// Current guest GS base.
+    pub fn gs_base(&self) -> u64 {
+        self.gs_base
+    }
+
+    /// Current direction flag (state only; no string instructions yet).
+    pub fn df(&self) -> bool {
+        self.df
+    }
+
+    /// Deterministic virtual timestamp: retired instructions split into
+    /// `EDX:EAX`, with no host time and no cycle-accuracy claim.
+    fn virtual_timestamp(&self) -> (u32, u32) {
+        ((self.instructions >> 32) as u32, self.instructions as u32)
     }
 
     /// Configure explicit `[bottom, top)` bounds for stack operations.
@@ -743,6 +820,7 @@ impl X64Cpu {
         let mut cur = Cursor {
             rip: self.rip,
             start: self.rip,
+            seg_base: 0,
         };
         match self.execute(mem, &mut cur) {
             Flow::Fault(fault) => StepOutcome::Fault(fault),
@@ -783,6 +861,7 @@ impl X64Cpu {
         // rejected explicitly rather than silently ignored.
         let mut rex: u8 = 0;
         let mut opsize_override = false;
+        let mut segment_override: Option<u8> = None;
         let mut first = match fetch_u8(mem, cur) {
             Ok(b) => b,
             Err(flow) => return flow,
@@ -791,6 +870,10 @@ impl X64Cpu {
             match first {
                 0x66 => {
                     opsize_override = true;
+                    rex = 0;
+                }
+                0x64 | 0x65 => {
+                    segment_override = Some(first);
                     rex = 0;
                 }
                 0x67 | 0xF0 | 0xF2 | 0xF3 => {
@@ -804,6 +887,11 @@ impl X64Cpu {
                 Err(flow) => return flow,
             };
         }
+        cur.seg_base = match segment_override {
+            Some(0x64) => self.fs_base,
+            Some(0x65) => self.gs_base,
+            _ => 0,
+        };
         let opcode = first;
         let width: u8 = if rex & 0x8 != 0 {
             8
@@ -1404,6 +1492,37 @@ impl X64Cpu {
                         }
                         Flow::Next
                     }
+                    // CPUID (0F A2): deterministic virtual identity.
+                    // No host CPUID data is exposed and no unimplemented
+                    // feature is advertised (M61-E).
+                    0xA2 => {
+                        let leaf = self.regs[reg::RAX] as u32;
+                        let (eax, ebx, ecx, edx) = if leaf == 0 {
+                            (
+                                VIRTUAL_CPU_ID.max_standard_leaf,
+                                VIRTUAL_CPU_ID.vendor[0],
+                                VIRTUAL_CPU_ID.vendor[2],
+                                VIRTUAL_CPU_ID.vendor[1],
+                            )
+                        } else if leaf == 1 {
+                            (VIRTUAL_CPU_ID.signature, 0, 0, 0)
+                        } else {
+                            (0, 0, 0, 0)
+                        };
+                        self.write_register_width(reg::RAX, 4, u64::from(eax));
+                        self.write_register_width(reg::RBX, 4, u64::from(ebx));
+                        self.write_register_width(reg::RCX, 4, u64::from(ecx));
+                        self.write_register_width(reg::RDX, 4, u64::from(edx));
+                        Flow::Next
+                    }
+                    // RDTSC (0F 31): virtual timestamp from retired
+                    // instructions, never host time (M61-E).
+                    0x31 => {
+                        let (edx, eax) = self.virtual_timestamp();
+                        self.write_register_width(reg::RAX, 4, u64::from(eax));
+                        self.write_register_width(reg::RDX, 4, u64::from(edx));
+                        Flow::Next
+                    }
                     // BT / BTS / BTR / BTC (0F A3 / AB / B3 / BB).
                     0xA3 | 0xAB | 0xB3 | 0xBB => {
                         let (reg_field, target) = match self.decode_target(mem, cur, rex) {
@@ -1639,6 +1758,28 @@ impl X64Cpu {
                 };
                 let product = self.imul(source, immediate, width);
                 self.write_register_width(reg_field as usize, width, product);
+                Flow::Next
+            }
+            // Carry/direction flag instructions (M61-E). DF is modelled as
+            // guest state; no string instruction consumes it yet.
+            0xF5 => {
+                self.rflags ^= FLAG_CF;
+                Flow::Next
+            }
+            0xF8 => {
+                self.rflags &= !FLAG_CF;
+                Flow::Next
+            }
+            0xF9 => {
+                self.rflags |= FLAG_CF;
+                Flow::Next
+            }
+            0xFC => {
+                self.df = false;
+                Flow::Next
+            }
+            0xFD => {
+                self.df = true;
                 Flow::Next
             }
             // Group 3: NOT /2, NEG /3 and MUL/IMUL/DIV/IDIV /4../7 (M61-A).
@@ -2073,6 +2214,11 @@ impl X64Cpu {
         }
         if let Some(index) = index_value {
             ea = ea.wrapping_add(index as i64);
+        }
+        // FS/GS overrides add the configured guest segment base.
+        // RIP-relative addressing ignores segment overrides architecturally.
+        if rip_rel.is_none() {
+            ea = ea.wrapping_add(cur.seg_base as i64);
         }
         Ok((
             reg_field,
@@ -4407,6 +4553,101 @@ mod tests {
         assert!(matches!(
             cpu.step(&mut mem),
             StepOutcome::Fault(CpuFault::IllegalInstruction { .. })
+        ));
+    }
+
+    // ---- M61-E: virtual environment instructions -------------------------
+
+    #[test]
+    fn cpuid_returns_a_deterministic_virtual_identity() {
+        // EAX=0: max leaf plus the 12-byte vendor string.
+        let (mut cpu, mut mem) = machine(&[0xB8, 0, 0, 0, 0, 0x0F, 0xA2, 0xF4]);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 1);
+        let vendor = [
+            cpu.regs[reg::RBX] as u32,
+            cpu.regs[reg::RDX] as u32,
+            cpu.regs[reg::RCX] as u32,
+        ];
+        assert_eq!(
+            vendor
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect::<Vec<u8>>(),
+            b"xHolyVirtual".to_vec()
+        );
+        assert_eq!(cpu.regs[reg::RBX] >> 32, 0, "CPUID writes 32-bit registers");
+
+        // EAX=1: synthetic signature, zero feature/advertised bits.
+        let (mut cpu, mut mem) = machine(&[0xB8, 1, 0, 0, 0, 0x0F, 0xA2, 0xF4]);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], VIRTUAL_CPU_ID.signature as u64);
+        assert_eq!(cpu.regs[reg::RCX], 0, "no optional features advertised");
+        assert_eq!(cpu.regs[reg::RDX], 0, "no SIMD features advertised");
+
+        // Unknown leaves are deterministically zero.
+        let (mut cpu, mut mem) = machine(&[0xB8, 0x00, 0x00, 0x00, 0x80, 0x0F, 0xA2, 0xF4]);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 0);
+        assert_eq!(cpu.regs[reg::RBX], 0);
+    }
+
+    #[test]
+    fn rdtsc_counts_retired_instructions_not_host_time() {
+        let code = [0x90, 0x90, 0x90, 0x0F, 0x31, 0xF4];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 3);
+        assert_eq!(cpu.regs[reg::RDX], 0);
+
+        // A high timestamp splits correctly into EDX:EAX.
+        let (mut cpu, mut mem) = machine(&[0x0F, 0x31, 0xF4]);
+        cpu.instructions = 0x1_0000_0005;
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 5);
+        assert_eq!(cpu.regs[reg::RDX], 1);
+    }
+
+    #[test]
+    fn carry_and_direction_flag_instructions_update_only_their_flag() {
+        let code = [0xF9, 0xF5, 0xF8, 0xFD, 0xFC, 0xF4];
+        let (mut cpu, mut mem) = machine(&code);
+        let flags0 = cpu.rflags;
+        // Step through CLC/CMC/CLD so only the final state is asserted.
+        assert_eq!(cpu.step(&mut mem), StepOutcome::Executed); // STC
+        assert_ne!(cpu.rflags & FLAG_CF, 0);
+        assert_eq!(cpu.step(&mut mem), StepOutcome::Executed); // CMC
+        assert_eq!(cpu.rflags & FLAG_CF, 0);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.rflags & FLAG_CF, 0);
+        assert!(!cpu.df(), "CLD clears DF");
+        assert_eq!(cpu.rflags & !FLAG_CF, flags0 & !FLAG_CF);
+    }
+
+    #[test]
+    fn fs_gs_overrides_add_only_the_guest_segment_base() {
+        let (mut cpu, mut mem) = machine(&[
+            0x64, 0x48, 0x8B, 0x04, 0x25, 0x10, 0x00, 0x00, 0x00, // mov rax, fs:[0x10]
+            0x65, 0x48, 0x8B, 0x1C, 0x25, 0x10, 0x00, 0x00, 0x00, // mov rbx, gs:[0x10]
+            0xF4,
+        ]);
+        let fs = mem.base + 0x100;
+        let gs = mem.base + 0x200;
+        cpu.set_fs_base(fs);
+        cpu.set_gs_base(gs);
+        assert!(mem.write_u64(fs + 0x10, 0x1111_2222_3333_4444));
+        assert!(mem.write_u64(gs + 0x10, 0xAAAA_BBBB_CCCC_DDDD));
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 0x1111_2222_3333_4444);
+        assert_eq!(cpu.regs[reg::RBX], 0xAAAA_BBBB_CCCC_DDDD);
+        assert_eq!(cpu.fs_base(), fs);
+        assert_eq!(cpu.gs_base(), gs);
+
+        // Without the override the same disp32 address is unmapped.
+        let (mut cpu, mut mem) = machine(&[0x48, 0x8B, 0x04, 0x25, 0x10, 0, 0, 0]);
+        assert!(matches!(
+            cpu.step(&mut mem),
+            StepOutcome::Fault(CpuFault::Memory { .. })
         ));
     }
 

@@ -1033,6 +1033,41 @@ pub fn synthetic_operand16_guest() -> Vec<u8> {
     bytes
 }
 
+/// Successful exit marker written to `RAX` by the M61-E environment guest.
+pub const SYNTHETIC_ENV_RESULT: u64 = 0x4D65;
+
+/// Entry code of the M61-E CPUID/RDTSC/DF guest (RVA `0x1000`).
+///
+/// CPUID leaf 0 must report one supported leaf and the deterministic
+/// vendor string; RDTSC must report exactly seven retired instructions
+/// at that point in this fixture. DF is set and cleared but no string
+/// instruction consumes it yet.
+pub const SYNTHETIC_ENV_CODE: &[u8] = &[
+    0xB8, 0x00, 0x00, 0x00, 0x00, // mov eax, 0
+    0x0F, 0xA2, //                     cpuid
+    0x83, 0xF8, 0x01, //             cmp eax, 1
+    0x75, 0x1C, //                   jne failure (0x28)
+    0x81, 0xFB, 0x78, 0x48, 0x6F, 0x6C, // cmp ebx, "xHol"
+    0x75, 0x14, //                   jne failure
+    0xB8, 0x00, 0x00, 0x00, 0x00, // mov eax, 0
+    0x0F, 0x31, //                   rdtsc -> EAX=7, EDX=0
+    0x83, 0xF8, 0x07, //             cmp eax, 7
+    0x75, 0x08, //                   jne failure
+    0xFD, //                         std
+    0xFC, //                         cld
+    0xB8, 0x65, 0x4D, 0x00, 0x00, // mov eax, 0x4D65 (success)
+    0xC3, //                         ret
+    0xB8, 0x00, 0x00, 0x00, 0x00, // failure: mov eax, 0
+    0xC3, //                         ret
+];
+
+/// Build the M61-E virtual-environment guest.
+pub fn synthetic_environment_guest() -> Vec<u8> {
+    let mut bytes = synthetic_pe_calling("xmem.dll", "XMemAlloc");
+    bytes[0x400..0x400 + SYNTHETIC_ENV_CODE.len()].copy_from_slice(SYNTHETIC_ENV_CODE);
+    bytes
+}
+
 pub fn synthetic_pe_calling(module: &str, symbol: &str) -> Vec<u8> {
     assert!(
         module.len() <= 15,
