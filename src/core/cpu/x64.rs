@@ -408,6 +408,8 @@ struct Cursor {
     start: u64,
     /// Segment base selected by an FS/GS override for this instruction.
     seg_base: u64,
+    /// Effective-address width selected by 0x67: 8 (default) or 4.
+    addr_size: u8,
 }
 
 /// One of the five M62 string operations.
@@ -418,6 +420,16 @@ enum StringOp {
     Lods,
     Cmps,
     Scas,
+}
+
+/// Decoder state shared by all string execution paths (M62/M63).
+#[derive(Debug, Clone, Copy)]
+struct StringContext {
+    width: u8,
+    rep: Option<RepMode>,
+    seg_base: u64,
+    addr_size: u8,
+    rip: u64,
 }
 
 /// Repeat prefix decoded for a string instruction (M62).
@@ -867,6 +879,7 @@ impl X64Cpu {
             rip: self.rip,
             start: self.rip,
             seg_base: 0,
+            addr_size: 8,
         };
         match self.execute(mem, &mut cur) {
             Flow::Fault(fault) => StepOutcome::Fault(fault),
@@ -907,6 +920,7 @@ impl X64Cpu {
         // rejected explicitly rather than silently ignored.
         let mut rex: u8 = 0;
         let mut opsize_override = false;
+        let mut addrsize_override = false;
         let mut segment_override: Option<u8> = None;
         let mut rep: Option<RepMode> = None;
         let mut rep_byte = 0u8;
@@ -918,6 +932,10 @@ impl X64Cpu {
             match first {
                 0x66 => {
                     opsize_override = true;
+                    rex = 0;
+                }
+                0x67 => {
+                    addrsize_override = true;
                     rex = 0;
                 }
                 0x64 | 0x65 => {
@@ -933,7 +951,7 @@ impl X64Cpu {
                     rep_byte = first;
                     rex = 0;
                 }
-                0x67 | 0xF0 => {
+                0xF0 => {
                     return illegal(start, first, "unsupported legacy prefix");
                 }
                 0x40..=0x4F => rex = first,
@@ -949,6 +967,9 @@ impl X64Cpu {
             Some(0x65) => self.gs_base,
             _ => 0,
         };
+        // Address size is independent of operand size (0x66). In 64-bit
+        // mode 0x67 selects 32-bit effective addresses only.
+        cur.addr_size = if addrsize_override { 4 } else { 8 };
         let opcode = first;
         let width: u8 = if rex & 0x8 != 0 {
             8
@@ -973,6 +994,14 @@ impl X64Cpu {
             return illegal(start, opcode, "16-bit PUSH/POP is not supported");
         }
 
+        // One shared context builder for all string forms (M62/M63).
+        let string_ctx = |operand_width: u8, effective_rep: Option<RepMode>| StringContext {
+            width: operand_width,
+            rep: effective_rep,
+            seg_base: cur.seg_base,
+            addr_size: cur.addr_size,
+            rip: start,
+        };
         // Record the mnemonic before decoding operands so a later fault is
         // still attributed to the right instruction in the M35 trace.
         self.last_mnemonic = mnemonic_for(opcode, mem, cur, rex).unwrap_or("?");
@@ -987,26 +1016,17 @@ impl X64Cpu {
             0xA4 | 0xA5 => self.execute_string(
                 mem,
                 StringOp::Movs,
-                if opcode == 0xA4 { 1 } else { width },
-                rep,
-                cur.seg_base,
-                start,
+                string_ctx(if opcode == 0xA4 { 1 } else { width }, rep),
             ),
             0xAA | 0xAB => self.execute_string(
                 mem,
                 StringOp::Stos,
-                if opcode == 0xAA { 1 } else { width },
-                rep,
-                cur.seg_base,
-                start,
+                string_ctx(if opcode == 0xAA { 1 } else { width }, rep),
             ),
             0xAC | 0xAD => self.execute_string(
                 mem,
                 StringOp::Lods,
-                if opcode == 0xAC { 1 } else { width },
-                rep,
-                cur.seg_base,
-                start,
+                string_ctx(if opcode == 0xAC { 1 } else { width }, rep),
             ),
             // CMPS / SCAS compare from memory; F3 here means REPE,
             // F2 means REPNE (M62).
@@ -1023,14 +1043,14 @@ impl X64Cpu {
                 self.execute_string(
                     mem,
                     op,
-                    if matches!(opcode, 0xA6 | 0xAE) {
-                        1
-                    } else {
-                        width
-                    },
-                    effective_rep,
-                    cur.seg_base,
-                    start,
+                    string_ctx(
+                        if matches!(opcode, 0xA6 | 0xAE) {
+                            1
+                        } else {
+                            width
+                        },
+                        effective_rep,
+                    ),
                 )
             }
             // RET
@@ -2288,6 +2308,17 @@ impl X64Cpu {
             return Ok((reg_field, Target::Reg(index)));
         }
 
+        let addr32 = cur.addr_size == 4;
+        // With 0x67 the base/index operands are the low 32 bits of the
+        // addressed GPRs; the result is computed with 32-bit wrapping and
+        // zero-extended into the guest linear address.
+        let register_value = |index: usize| {
+            if addr32 {
+                u64::from(self.regs[index] as u32)
+            } else {
+                self.regs[index]
+            }
+        };
         let mut displacement: i64 = 0;
         let mut rip_rel: Option<i64> = None;
         let mut base_value: Option<u64> = None;
@@ -2302,49 +2333,58 @@ impl X64Cpu {
             // index == RSP (4) without REX.X means "no index".
             if index_field != 4 || rex & 0x2 != 0 {
                 let index = index_field as usize + if rex & 0x2 != 0 { 8 } else { 0 };
-                index_value = Some(self.regs[index].wrapping_mul(scale));
+                index_value = Some(register_value(index).wrapping_mul(scale));
             }
             if base_field == 5 && mode == 0 {
                 // disp32 with no base register.
-                displacement += fetch_u32(mem, cur)? as i32 as i64;
+                displacement += i64::from(fetch_u32(mem, cur)? as i32);
             } else {
                 let base = base_field as usize + if rex & 0x1 != 0 { 8 } else { 0 };
-                base_value = Some(self.regs[base]);
+                base_value = Some(register_value(base));
             }
         } else if rm == 5 && mode == 0 {
-            // RIP-relative: resolved against the next instruction.
-            rip_rel = Some(fetch_u32(mem, cur)? as i32 as i64);
+            if addr32 {
+                // Absolute disp32: no RIP-relative semantics with 0x67.
+                displacement += i64::from(fetch_u32(mem, cur)? as i32);
+            } else {
+                // RIP-relative: resolved against the next instruction.
+                rip_rel = Some(i64::from(fetch_u32(mem, cur)? as i32));
+            }
         } else {
             let base = rm as usize + if rex & 0x1 != 0 { 8 } else { 0 };
-            base_value = Some(self.regs[base]);
+            base_value = Some(register_value(base));
         }
 
         match mode {
             0 => {}
-            1 => displacement += fetch_u8(mem, cur)? as i8 as i64,
-            2 => displacement += fetch_u32(mem, cur)? as i32 as i64,
+            1 => displacement += i64::from(fetch_u8(mem, cur)? as i8),
+            2 => displacement += i64::from(fetch_u32(mem, cur)? as i32),
             _ => unreachable!("mode 3 returns earlier"),
         }
 
-        let mut ea: i64 = displacement;
-        if let Some(base) = base_value {
-            ea = ea.wrapping_add(base as i64);
-        }
-        if let Some(index) = index_value {
-            ea = ea.wrapping_add(index as i64);
-        }
+        let ea = if addr32 {
+            let ea32 = (displacement as u32)
+                .wrapping_add(base_value.map_or(0, |v| v as u32))
+                .wrapping_add(index_value.map_or(0, |v| v as u32));
+            u64::from(ea32)
+        } else {
+            let mut ea: i64 = displacement;
+            if let Some(base) = base_value {
+                ea = ea.wrapping_add(base as i64);
+            }
+            if let Some(index) = index_value {
+                ea = ea.wrapping_add(index as i64);
+            }
+            ea as u64
+        };
         // FS/GS overrides add the configured guest segment base.
         // RIP-relative addressing ignores segment overrides architecturally.
-        if rip_rel.is_none() {
-            ea = ea.wrapping_add(cur.seg_base as i64);
-        }
-        Ok((
-            reg_field,
-            Target::Mem {
-                ea: ea as u64,
-                rip_rel,
-            },
-        ))
+        let ea = if rip_rel.is_none() {
+            ea.wrapping_add(cur.seg_base)
+        } else {
+            ea
+        };
+        Ok((reg_field, Target::Mem { ea, rip_rel }))
     }
 
     /// Read 1, 2, 4 or 8 bytes from a register or memory operand.
@@ -2418,6 +2458,17 @@ impl X64Cpu {
                 }
                 Ok(())
             }
+        }
+    }
+
+    /// Advance a string index register. With 32-bit address size the
+    /// low dword wraps and the 64-bit register is zero-extended.
+    fn advance_string_index(&mut self, index: usize, step: i64, addr32: bool) {
+        if addr32 {
+            let advanced = (self.regs[index] as u32).wrapping_add_signed(step as i32);
+            self.regs[index] = u64::from(advanced);
+        } else {
+            self.regs[index] = self.regs[index].wrapping_add_signed(step);
         }
     }
 
@@ -2719,11 +2770,15 @@ impl X64Cpu {
         &mut self,
         mem: &mut M,
         op: StringOp,
-        width: u8,
-        rep: Option<RepMode>,
-        seg_base: u64,
-        rip: u64,
+        ctx: StringContext,
     ) -> Flow {
+        let StringContext {
+            width,
+            rep,
+            seg_base,
+            addr_size,
+            rip,
+        } = ctx;
         // REPNE has no defined meaning for MOVS/STOS/LODS.
         if rep == Some(RepMode::RepNe)
             && matches!(op, StringOp::Movs | StringOp::Stos | StringOp::Lods)
@@ -2731,12 +2786,19 @@ impl X64Cpu {
             return illegal(rip, 0xF2, "REPNE is only valid with CMPS/SCAS");
         }
         let mask = size_mask(width);
+        let addr32 = addr_size == 4;
         let step = if self.df {
             -(width as i64)
         } else {
             i64::from(width)
         };
-        let mut remaining = self.regs[reg::RCX];
+        // With 0x67 the string indices and count are 32-bit registers;
+        // updates zero-extend into the underlying 64-bit GPRs.
+        let mut remaining = if addr32 {
+            u64::from(self.regs[reg::RCX] as u32)
+        } else {
+            self.regs[reg::RCX]
+        };
         let mut iterations = 0u64;
         loop {
             // A zero initial count executes no iteration at all.
@@ -2746,8 +2808,18 @@ impl X64Cpu {
             if iterations >= MAX_STRING_ITERATIONS {
                 return Flow::Fault(CpuFault::StringBudgetExceeded { rip, iterations });
             }
-            let src = self.regs[reg::RSI].wrapping_add(seg_base);
-            let dst = self.regs[reg::RDI];
+            let rsi = if addr32 {
+                u64::from(self.regs[reg::RSI] as u32)
+            } else {
+                self.regs[reg::RSI]
+            };
+            let rdi = if addr32 {
+                u64::from(self.regs[reg::RDI] as u32)
+            } else {
+                self.regs[reg::RDI]
+            };
+            let src = rsi.wrapping_add(seg_base);
+            let dst = rdi;
             match op {
                 StringOp::Movs => {
                     let bytes = match mem.read_bytes(src, width as usize) {
@@ -2848,18 +2920,22 @@ impl X64Cpu {
             iterations += 1;
             match op {
                 StringOp::Movs | StringOp::Cmps => {
-                    self.regs[reg::RSI] = self.regs[reg::RSI].wrapping_add_signed(step);
-                    self.regs[reg::RDI] = self.regs[reg::RDI].wrapping_add_signed(step);
+                    self.advance_string_index(reg::RSI, step, addr32);
+                    self.advance_string_index(reg::RDI, step, addr32);
                 }
                 StringOp::Stos | StringOp::Scas => {
-                    self.regs[reg::RDI] = self.regs[reg::RDI].wrapping_add_signed(step);
+                    self.advance_string_index(reg::RDI, step, addr32);
                 }
                 StringOp::Lods => {
-                    self.regs[reg::RSI] = self.regs[reg::RSI].wrapping_add_signed(step);
+                    self.advance_string_index(reg::RSI, step, addr32);
                 }
             }
             if let Some(mode) = rep {
-                remaining = remaining.wrapping_sub(1);
+                remaining = if addr32 {
+                    u64::from((remaining as u32).wrapping_sub(1))
+                } else {
+                    remaining.wrapping_sub(1)
+                };
                 self.regs[reg::RCX] = remaining;
                 match mode {
                     RepMode::Rep => {
@@ -3683,8 +3759,9 @@ mod tests {
             cpu.step(&mut mem),
             StepOutcome::Fault(CpuFault::IllegalInstruction { .. })
         ));
-        // Address-size and LOCK/REP prefixes remain unsupported.
-        for prefix in [0x67u8, 0xF0, 0xF2, 0xF3] {
+        // LOCK and REP prefixes remain unsupported on ordinary instructions
+        // (0x67 is now decoded as the address-size override).
+        for prefix in [0xF0u8, 0xF2, 0xF3] {
             let (mut cpu, mut mem) = machine(&[prefix, 0x90]);
             assert!(matches!(
                 cpu.step(&mut mem),
@@ -5341,6 +5418,140 @@ mod tests {
             mem_base(),
             "instruction pointer stays at the faulting instruction"
         );
+    }
+
+    // ---- M63 Phase A-B: 0x67 and 32-bit effective addresses -------------
+
+    #[test]
+    fn address_size_override_truncates_base_and_zero_extends_the_address() {
+        // mov rax, [ebx+8] with FS base at the test buffer start.
+        let code = [0x64, 0x67, 0x48, 0x8B, 0x43, 0x08, 0xF4];
+        let (mut cpu, mut mem) = machine(&code);
+        cpu.set_fs_base(mem_base());
+        // The upper 32 bits must be ignored under 0x67.
+        cpu.regs[reg::RBX] = 0x1234_0000_0000_0200;
+        assert!(mem.write_u64(mem_base() + 0x208, 0xDEAD_BEEF));
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 0xDEAD_BEEF);
+    }
+
+    #[test]
+    fn address_size_override_supports_sib_scales_and_wrapping() {
+        // mov rax, [ebx+ecx*4+0x10]
+        let code = [0x64, 0x67, 0x48, 0x8B, 0x44, 0x8B, 0x10, 0xF4];
+        let (mut cpu, mut mem) = machine(&code);
+        cpu.set_fs_base(mem_base());
+        cpu.regs[reg::RBX] = 0x100;
+        cpu.regs[reg::RCX] = 3;
+        assert!(mem.write_u64(mem_base() + 0x11C, 0x1122_3344_5566_7788));
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 0x1122_3344_5566_7788);
+
+        // mov rax, [ebx+0x20] with EBX = 0xFFFFFFF0 wraps to 0x10.
+        let code = [0x64, 0x67, 0x48, 0x8B, 0x43, 0x20, 0xF4];
+        let (mut cpu, mut mem) = machine(&code);
+        cpu.set_fs_base(mem_base());
+        cpu.regs[reg::RBX] = 0xFFFF_FFF0;
+        assert!(mem.write_u64(mem_base() + 0x10, 0x5A5A_5A5A_5A5A_5A5A));
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 0x5A5A_5A5A_5A5A_5A5A);
+    }
+
+    #[test]
+    fn address_size_override_no_base_sib_and_absolute_disp32() {
+        // mov rax, [disp32] via SIB with no base register.
+        let code = [
+            0x64, 0x67, 0x48, 0x8B, 0x04, 0x25, 0x00, 0x02, 0x00, 0x00, 0xF4,
+        ];
+        let (mut cpu, mut mem) = machine(&code);
+        cpu.set_fs_base(mem_base());
+        assert!(mem.write_u64(mem_base() + 0x200, 0x1234_5678_9ABC_DEF0));
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 0x1234_5678_9ABC_DEF0);
+
+        // ModRM rm=5/mod=0 is an absolute disp32 with 0x67, not RIP-relative.
+        let code = [0x64, 0x67, 0x48, 0x8B, 0x05, 0x00, 0x02, 0x00, 0x00, 0xF4];
+        let (mut cpu, mut mem) = machine(&code);
+        cpu.set_fs_base(mem_base());
+        assert!(mem.write_u64(mem_base() + 0x200, 0x1234_5678_9ABC_DEF0));
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 0x1234_5678_9ABC_DEF0);
+    }
+
+    #[test]
+    fn address_size_override_does_not_change_operand_size_or_break_lea() {
+        // mov eax, dword [ebx] still reads only four bytes.
+        let code = [0x64, 0x67, 0x8B, 0x03, 0xF4];
+        let (mut cpu, mut mem) = machine(&code);
+        cpu.set_fs_base(mem_base());
+        cpu.regs[reg::RBX] = 0x200;
+        assert!(mem.write_u64(mem_base() + 0x200, 0xFFFF_FFFF_1234_5678));
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(
+            cpu.regs[reg::RAX],
+            0x1234_5678,
+            "32-bit destination zero-extends"
+        );
+
+        // lea rax, [ebx+8] produces a zero-extended 32-bit offset.
+        let code = [0x67, 0x48, 0x8D, 0x43, 0x08, 0xF4];
+        let (mut cpu, mut mem) = machine(&code);
+        cpu.regs[reg::RBX] = 0x1234_0000_0000_0200;
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 0x208);
+    }
+
+    #[test]
+    fn address_size_override_applies_to_alu_test_and_bit_instructions() {
+        // add qword [ebx], rax
+        let code = [0x64, 0x67, 0x48, 0x01, 0x03, 0xF4];
+        let (mut cpu, mut mem) = machine(&code);
+        cpu.set_fs_base(mem_base());
+        cpu.regs[reg::RBX] = 0x200;
+        cpu.regs[reg::RAX] = 3;
+        assert!(mem.write_u64(mem_base() + 0x200, 5));
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(mem.read_u64(mem_base() + 0x200), Some(8));
+        assert_eq!(cpu.rflags & (FLAG_ZF | FLAG_CF | FLAG_OF), 0);
+
+        // test qword [ebx], rax (flags only)
+        let code = [0x64, 0x67, 0x48, 0x85, 0x03, 0xF4];
+        let (mut cpu, mut mem) = machine(&code);
+        cpu.set_fs_base(mem_base());
+        cpu.regs[reg::RBX] = 0x200;
+        cpu.regs[reg::RAX] = 8;
+        assert!(mem.write_u64(mem_base() + 0x200, 8));
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(mem.read_u64(mem_base() + 0x200), Some(8));
+        assert_eq!(cpu.rflags & FLAG_ZF, 0, "8 & 8 = 8, not zero");
+
+        // bt qword [ebx], rax with bit index 3
+        let code = [0x64, 0x67, 0x48, 0x0F, 0xA3, 0x03, 0xF4];
+        let (mut cpu, mut mem) = machine(&code);
+        cpu.set_fs_base(mem_base());
+        cpu.regs[reg::RBX] = 0x200;
+        cpu.regs[reg::RAX] = 3;
+        assert!(mem.write_u64(mem_base() + 0x200, 8));
+        run(&mut cpu, &mut mem, 8);
+        assert_ne!(cpu.rflags & FLAG_CF, 0, "bit 3 of 8 is set");
+    }
+
+    #[test]
+    fn rep_movs_with_address_size_override_uses_32bit_indices() {
+        let code = [0x64, 0x67, 0xF3, 0xA4, 0xF4];
+        let (mut cpu, mut mem) = machine(&code);
+        cpu.set_fs_base(mem_base());
+        // Upper 32 bits must be ignored for the address and zeroed on
+        // the architectural index/count updates.
+        cpu.regs[reg::RSI] = 0xFFFF_FFFF_0000_0200;
+        cpu.regs[reg::RDI] = 0xFFFF_FFFF_0001_0300;
+        cpu.regs[reg::RCX] = 0xFFFF_FFFF_0000_0003;
+        assert!(mem.write_bytes(mem_base() + 0x200, &[1, 2, 3]));
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(mem.read_bytes(mem_base() + 0x300, 3), Some(vec![1, 2, 3]));
+        assert_eq!(cpu.regs[reg::RSI], 0x203);
+        assert_eq!(cpu.regs[reg::RDI], 0x1_0303);
+        assert_eq!(cpu.regs[reg::RCX], 0);
     }
 
     fn mem_base() -> u64 {
