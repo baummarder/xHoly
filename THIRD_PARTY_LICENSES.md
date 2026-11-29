@@ -48,3 +48,30 @@ source of the license column; it has not been separately legal-reviewed.
 - No Microsoft Xbox GDK, GDKX or other Microsoft SDK code is included. The Rust crate has no Microsoft SDK dependency; a full SDK-independence audit (including build tooling) has not been completed.
 - No Xbox firmware, Xbox games or game dumps are included.
 - No code is copied from ScarlettX; it is used as a compatibility reference only.
+
+## Audit scope (M50)
+
+Re-verified on 2026-11-29 against `Cargo.lock`, cached crate manifests and
+bundled asset notices. All 19 direct dependency rows above match the crate
+manifests exactly; no direct dependency is incompatible with Apache-2.0.
+
+Additional observations:
+
+- The full transitive tree (359 locked packages) contains no GPL/AGPL/LGPL-only
+  or MPL copyleft dependency. Permissive edge cases include `r-efi`
+  (`MIT OR Apache-2.0 OR LGPL-2.1-or-later`) and `unicode-ident`
+  (`(MIT OR Apache-2.0) AND Unicode-3.0`).
+- `notify` is CC0-1.0; this is a public-domain dedication rather than a
+  conventional licence and is recorded as declared by the crate.
+- First-party native C++ (`cpp/window_manager/`) and WGSL shaders (`shaders/`)
+  carry no SPDX headers; the root Apache-2.0 licence covers them as part of
+  this work. No vendored third-party C/C++ library is present.
+- Project icons and SVG logos are generated in this repository
+  (`tools/render_icons.py`); no third-party artwork is bundled.
+- **Documentation gap:** `scala/build.sbt` declares additional Scala
+  dependencies outside Cargo. Their licences have not been verified here.
+- `ab_glyph` is the rasteriser; the Inter TTF is bundled separately by xHoly
+  and embedded with `include_bytes!`, not supplied by that crate.
+
+Crate metadata has not been separately legal-reviewed. See
+[LEGAL.md](LEGAL.md) for the project's legal policy.
