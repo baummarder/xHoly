@@ -218,7 +218,21 @@ pub enum CpuFault {
         /// Address of the faulting instruction.
         rip: u64,
     },
+    /// A repeated string instruction exceeded the bounded per-step
+    /// iteration budget (M62). Completed iterations remain committed.
+    StringBudgetExceeded {
+        /// Address of the faulting instruction.
+        rip: u64,
+        /// Number of iterations that completed before the budget ended.
+        iterations: u64,
+    },
 }
+
+/// Maximum number of iterations a single repeated string instruction may
+/// perform in one interpreter step. This bounds host work for a guest-
+/// controlled RCX without changing architectural results for counts
+/// within the budget; exceeding it is a distinct fault, not success.
+pub const MAX_STRING_ITERATIONS: u64 = 4096;
 
 /// Configured guest stack bounds `[bottom, top)` in guest virtual address space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -298,6 +312,10 @@ impl fmt::Display for CpuFault {
             Self::DivideError { rip } => {
                 write!(f, "guest divide error (#DE) at {rip:#x}")
             }
+            Self::StringBudgetExceeded { rip, iterations } => write!(
+                f,
+                "string iteration budget exhausted after {iterations} completed iterations at {rip:#x}"
+            ),
         }
     }
 }
@@ -388,6 +406,27 @@ struct Cursor {
     start: u64,
     /// Segment base selected by an FS/GS override for this instruction.
     seg_base: u64,
+}
+
+/// One of the five M62 string operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StringOp {
+    Movs,
+    Stos,
+    Lods,
+    Cmps,
+    Scas,
+}
+
+/// Repeat prefix decoded for a string instruction (M62).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RepMode {
+    /// `F3` used with MOVS/STOS/LODS: repeat purely by count.
+    Rep,
+    /// `F3` used with CMPS/SCAS: repeat while equal (ZF = 1).
+    RepEq,
+    /// `F2` used with CMPS/SCAS: repeat while not equal (ZF = 0).
+    RepNe,
 }
 
 /// A decoded operand: either a register or a memory address.
@@ -496,6 +535,11 @@ fn mnemonic_for<M: GuestMemory>(
     Some(match opcode {
         0x90 => "nop",
         0xF4 => "hlt",
+        0xA4 | 0xA5 => "movs",
+        0xAA | 0xAB => "stos",
+        0xAC | 0xAD => "lods",
+        0xA6 | 0xA7 => "cmps",
+        0xAE | 0xAF => "scas",
         0xF5 => "cmc",
         0xF8 => "clc",
         0xF9 => "stc",
@@ -862,6 +906,8 @@ impl X64Cpu {
         let mut rex: u8 = 0;
         let mut opsize_override = false;
         let mut segment_override: Option<u8> = None;
+        let mut rep: Option<RepMode> = None;
+        let mut rep_byte = 0u8;
         let mut first = match fetch_u8(mem, cur) {
             Ok(b) => b,
             Err(flow) => return flow,
@@ -876,7 +922,16 @@ impl X64Cpu {
                     segment_override = Some(first);
                     rex = 0;
                 }
-                0x67 | 0xF0 | 0xF2 | 0xF3 => {
+                0xF2 | 0xF3 => {
+                    rep = Some(if first == 0xF2 {
+                        RepMode::RepNe
+                    } else {
+                        RepMode::Rep
+                    });
+                    rep_byte = first;
+                    rex = 0;
+                }
+                0x67 | 0xF0 => {
                     return illegal(start, first, "unsupported legacy prefix");
                 }
                 0x40..=0x4F => rex = first,
@@ -901,6 +956,15 @@ impl X64Cpu {
             4
         };
         let mask: u64 = size_mask(width);
+        // Repeat prefixes are only meaningful on string instructions;
+        // every other combination is rejected explicitly.
+        let is_string_op = matches!(
+            opcode,
+            0xA4 | 0xA5 | 0xAA | 0xAB | 0xAC | 0xAD | 0xA6 | 0xA7 | 0xAE | 0xAF
+        );
+        if rep.is_some() && !is_string_op {
+            return illegal(start, rep_byte, "repeat prefix on a non-string instruction");
+        }
         // A 16-bit stack push/pop would change the stack-frame width;
         // this interpreter deliberately does not support that encoding.
         if opsize_override && (0x50..=0x5F).contains(&opcode) {
@@ -915,6 +979,58 @@ impl X64Cpu {
             0x90 => Flow::Next,
             // HLT
             0xF4 => Flow::Halted,
+            // String data movement (M62).
+            // A4/A5 MOVS, AA/AB STOS, AC/AD LODS. Byte forms always
+            // use width 1; the word forms honour 0x66 / REX.W.
+            0xA4 | 0xA5 => self.execute_string(
+                mem,
+                StringOp::Movs,
+                if opcode == 0xA4 { 1 } else { width },
+                rep,
+                cur.seg_base,
+                start,
+            ),
+            0xAA | 0xAB => self.execute_string(
+                mem,
+                StringOp::Stos,
+                if opcode == 0xAA { 1 } else { width },
+                rep,
+                cur.seg_base,
+                start,
+            ),
+            0xAC | 0xAD => self.execute_string(
+                mem,
+                StringOp::Lods,
+                if opcode == 0xAC { 1 } else { width },
+                rep,
+                cur.seg_base,
+                start,
+            ),
+            // CMPS / SCAS compare from memory; F3 here means REPE,
+            // F2 means REPNE (M62).
+            0xA6 | 0xA7 | 0xAE | 0xAF => {
+                let effective_rep = match rep {
+                    Some(RepMode::Rep) => Some(RepMode::RepEq),
+                    other => other,
+                };
+                let op = if matches!(opcode, 0xA6 | 0xA7) {
+                    StringOp::Cmps
+                } else {
+                    StringOp::Scas
+                };
+                self.execute_string(
+                    mem,
+                    op,
+                    if matches!(opcode, 0xA6 | 0xAE) {
+                        1
+                    } else {
+                        width
+                    },
+                    effective_rep,
+                    cur.seg_base,
+                    start,
+                )
+            }
             // RET
             0xC3 => match self.pop(mem, start) {
                 Ok(target) => Flow::Jump(target),
@@ -2587,6 +2703,184 @@ impl X64Cpu {
             )
         };
         (cf, pf, af, zf, sf, of)
+    }
+
+    /// Execute one string operation, optionally repeated (M62).
+    ///
+    /// Every iteration uses the guest-memory façade and commits its
+    /// effects (memory, index registers, RCX) immediately. If a later
+    /// iteration faults, the already-completed iterations therefore
+    /// remain visible; the faulting iteration is not counted. The
+    /// interpreter does not support resuming a faulted instruction at
+    /// an iteration boundary — see the M62 documentation.
+    fn execute_string<M: GuestMemory>(
+        &mut self,
+        mem: &mut M,
+        op: StringOp,
+        width: u8,
+        rep: Option<RepMode>,
+        seg_base: u64,
+        rip: u64,
+    ) -> Flow {
+        // REPNE has no defined meaning for MOVS/STOS/LODS.
+        if rep == Some(RepMode::RepNe)
+            && matches!(op, StringOp::Movs | StringOp::Stos | StringOp::Lods)
+        {
+            return illegal(rip, 0xF2, "REPNE is only valid with CMPS/SCAS");
+        }
+        let mask = size_mask(width);
+        let step = if self.df {
+            -(width as i64)
+        } else {
+            i64::from(width)
+        };
+        let mut remaining = self.regs[reg::RCX];
+        let mut iterations = 0u64;
+        loop {
+            // A zero initial count executes no iteration at all.
+            if rep.is_some() && remaining == 0 {
+                break;
+            }
+            if iterations >= MAX_STRING_ITERATIONS {
+                return Flow::Fault(CpuFault::StringBudgetExceeded { rip, iterations });
+            }
+            let src = self.regs[reg::RSI].wrapping_add(seg_base);
+            let dst = self.regs[reg::RDI];
+            match op {
+                StringOp::Movs => {
+                    let bytes = match mem.read_bytes(src, width as usize) {
+                        Some(v) => v,
+                        None => {
+                            return Flow::Fault(CpuFault::Memory {
+                                addr: src,
+                                write: false,
+                                rip,
+                            })
+                        }
+                    };
+                    if !mem.write_bytes(dst, &bytes) {
+                        return Flow::Fault(CpuFault::Memory {
+                            addr: dst,
+                            write: true,
+                            rip,
+                        });
+                    }
+                }
+                StringOp::Stos => {
+                    let value = self.regs[reg::RAX] & mask;
+                    if !mem.write_bytes(dst, &value.to_le_bytes()[..width as usize]) {
+                        return Flow::Fault(CpuFault::Memory {
+                            addr: dst,
+                            write: true,
+                            rip,
+                        });
+                    }
+                }
+                StringOp::Lods => {
+                    let bytes = match mem.read_bytes(src, width as usize) {
+                        Some(v) => v,
+                        None => {
+                            return Flow::Fault(CpuFault::Memory {
+                                addr: src,
+                                write: false,
+                                rip,
+                            })
+                        }
+                    };
+                    let mut value = 0u64;
+                    for (i, byte) in bytes.iter().enumerate() {
+                        value |= u64::from(*byte) << (8 * i);
+                    }
+                    self.write_register_width(reg::RAX, width, value);
+                }
+                StringOp::Cmps => {
+                    let s = match mem.read_bytes(src, width as usize) {
+                        Some(v) => v,
+                        None => {
+                            return Flow::Fault(CpuFault::Memory {
+                                addr: src,
+                                write: false,
+                                rip,
+                            })
+                        }
+                    };
+                    let d = match mem.read_bytes(dst, width as usize) {
+                        Some(v) => v,
+                        None => {
+                            return Flow::Fault(CpuFault::Memory {
+                                addr: dst,
+                                write: false,
+                                rip,
+                            })
+                        }
+                    };
+                    let (mut a, mut b) = (0u64, 0u64);
+                    for (i, byte) in s.iter().enumerate() {
+                        a |= u64::from(*byte) << (8 * i);
+                    }
+                    for (i, byte) in d.iter().enumerate() {
+                        b |= u64::from(*byte) << (8 * i);
+                    }
+                    // CMP: source - destination, flags only.
+                    let _ = self.alu(7, a, b, width);
+                }
+                StringOp::Scas => {
+                    let d = match mem.read_bytes(dst, width as usize) {
+                        Some(v) => v,
+                        None => {
+                            return Flow::Fault(CpuFault::Memory {
+                                addr: dst,
+                                write: false,
+                                rip,
+                            })
+                        }
+                    };
+                    let mut b = 0u64;
+                    for (i, byte) in d.iter().enumerate() {
+                        b |= u64::from(*byte) << (8 * i);
+                    }
+                    // CMP: accumulator - destination, flags only.
+                    let _ = self.alu(7, self.regs[reg::RAX] & mask, b, width);
+                }
+            }
+            iterations += 1;
+            match op {
+                StringOp::Movs | StringOp::Cmps => {
+                    self.regs[reg::RSI] = self.regs[reg::RSI].wrapping_add_signed(step);
+                    self.regs[reg::RDI] = self.regs[reg::RDI].wrapping_add_signed(step);
+                }
+                StringOp::Stos | StringOp::Scas => {
+                    self.regs[reg::RDI] = self.regs[reg::RDI].wrapping_add_signed(step);
+                }
+                StringOp::Lods => {
+                    self.regs[reg::RSI] = self.regs[reg::RSI].wrapping_add_signed(step);
+                }
+            }
+            if let Some(mode) = rep {
+                remaining = remaining.wrapping_sub(1);
+                self.regs[reg::RCX] = remaining;
+                match mode {
+                    RepMode::Rep => {
+                        if remaining == 0 {
+                            break;
+                        }
+                    }
+                    RepMode::RepEq => {
+                        if remaining == 0 || self.rflags & FLAG_ZF == 0 {
+                            break;
+                        }
+                    }
+                    RepMode::RepNe => {
+                        if remaining == 0 || self.rflags & FLAG_ZF != 0 {
+                            break;
+                        }
+                    }
+                }
+            } else {
+                break;
+            }
+        }
+        Flow::Next
     }
 
     /// Write the low/high halves of a MUL/IMUL result to RAX/RDX.
@@ -4665,5 +4959,227 @@ mod tests {
         run(&mut cpu, &mut mem, 8);
         assert_eq!(cpu.regs[reg::RAX] & 0xFFFF, 21);
         assert_eq!(mem.read_u64(mem.base + 0x200), Some(7));
+    }
+
+    // ---- M62 Phase A-C: MOVS / STOS / LODS -------------------------------
+
+    #[test]
+    fn movsb_copies_one_byte_and_advances_both_indices() {
+        let src = mem_base() + 0x400;
+        let dst = mem_base() + 0x500;
+        let (mut cpu, mut mem) = machine(&[0xA4, 0xF4]);
+        cpu.regs[reg::RSI] = src;
+        cpu.regs[reg::RDI] = dst;
+        assert!(mem.write_bytes(src, &[0x11, 0x22, 0x33]));
+        let flags = cpu.rflags;
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(mem.read_bytes(dst, 1), Some(vec![0x11]));
+        assert_eq!(mem.read_bytes(dst + 1, 2), Some(vec![0, 0]));
+        assert_eq!(cpu.regs[reg::RSI], src + 1);
+        assert_eq!(cpu.regs[reg::RDI], dst + 1);
+        assert_eq!(cpu.rflags, flags, "MOVS must not change flags");
+    }
+
+    #[test]
+    fn movs_respects_operand_size_and_direction_flag() {
+        // 16-bit forward copy.
+        let src = mem_base() + 0x400;
+        let dst = mem_base() + 0x500;
+        let (mut cpu, mut mem) = machine(&[0x66, 0xA5, 0xF4]);
+        cpu.regs[reg::RSI] = src;
+        cpu.regs[reg::RDI] = dst;
+        assert!(mem.write_bytes(src, &[0x34, 0x12, 0xAA]));
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(mem.read_bytes(dst, 2), Some(vec![0x34, 0x12]));
+        assert_eq!(cpu.regs[reg::RSI], src + 2);
+        assert_eq!(cpu.regs[reg::RDI], dst + 2);
+
+        // 64-bit backward copy after STD (DF=1).
+        let (mut cpu, mut mem) = machine(&[0xFD, 0x48, 0xA5, 0xF4]);
+        cpu.regs[reg::RSI] = src;
+        cpu.regs[reg::RDI] = dst;
+        assert!(mem.write_u64(src, 0x1122_3344_5566_7788));
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(mem.read_u64(dst), Some(0x1122_3344_5566_7788));
+        assert_eq!(cpu.regs[reg::RSI], src - 8);
+        assert_eq!(cpu.regs[reg::RDI], dst - 8);
+        assert!(cpu.df(), "MOVS must not modify DF");
+    }
+
+    #[test]
+    fn stos_writes_the_accumulator_at_the_documented_width() {
+        // STOSB
+        let dst = mem_base() + 0x500;
+        let (mut cpu, mut mem) = machine(&[0xB0, 0x5A, 0xAA, 0xF4]);
+        cpu.regs[reg::RDI] = dst;
+        let flags = cpu.rflags;
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(mem.read_bytes(dst, 1), Some(vec![0x5A]));
+        assert_eq!(cpu.regs[reg::RDI], dst + 1);
+        assert_eq!(cpu.rflags, flags);
+
+        // STOSQ
+        let (mut cpu, mut mem) = machine(&[
+            0x48, 0xB8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, // mov rax, imm64
+            0x48, 0xAB, //                                 stosq
+            0xF4,
+        ]);
+        cpu.regs[reg::RDI] = dst;
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(mem.read_u64(dst), Some(0x1122_3344_5566_7788));
+        assert_eq!(cpu.regs[reg::RDI], dst + 8);
+    }
+
+    #[test]
+    fn lods_preserves_partial_register_bits_and_zero_extends_dwords() {
+        let src = mem_base() + 0x400;
+        // LODSB: mov rax, 0xFFFFFFFFFFFFFF00 ; lodsb
+        let (mut cpu, mut mem) = machine(&[
+            0x48, 0xB8, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xAC, 0xF4,
+        ]);
+        cpu.regs[reg::RSI] = src;
+        assert!(mem.write_bytes(src, &[0x5A]));
+        let flags = cpu.rflags;
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 0xFFFF_FFFF_FFFF_FF5A);
+        assert_eq!(cpu.regs[reg::RSI], src + 1);
+        assert_eq!(cpu.rflags, flags);
+
+        // LODSW with 0x66 preserves the upper 48 bits.
+        let (mut cpu, mut mem) = machine(&[
+            0x48, 0xB8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x66, 0xAD, 0xF4,
+        ]);
+        cpu.regs[reg::RSI] = src;
+        assert!(mem.write_bytes(src, &[0x34, 0x12]));
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 0x1122_3344_5566_1234);
+
+        // LODSD zero-extends into RAX.
+        let (mut cpu, mut mem) = machine(&[0xAD, 0xF4]);
+        cpu.regs[reg::RAX] = u64::MAX;
+        cpu.regs[reg::RSI] = src;
+        assert!(mem.write_bytes(src, &[0x78, 0x56, 0x34, 0x12]));
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 0x1234_5678);
+    }
+
+    #[test]
+    fn string_source_honours_the_fs_segment_base() {
+        let src = mem_base() + 0x400;
+        let dst = mem_base() + 0x500;
+        let (mut cpu, mut mem) = machine(&[0x64, 0xA4, 0xF4]);
+        cpu.set_fs_base(src);
+        cpu.regs[reg::RSI] = 0;
+        cpu.regs[reg::RDI] = dst;
+        assert!(mem.write_bytes(src, &[0x7E]));
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(mem.read_bytes(dst, 1), Some(vec![0x7E]));
+        assert_eq!(cpu.regs[reg::RSI], 1);
+    }
+
+    // ---- M62 Phase D-E: CMPS / SCAS --------------------------------------
+
+    #[test]
+    fn cmps_compares_source_minus_destination_and_advances_both() {
+        let src = mem_base() + 0x400;
+        let dst = mem_base() + 0x500;
+        let (mut cpu, mut mem) = machine(&[0xA6, 0xF4]);
+        cpu.regs[reg::RSI] = src;
+        cpu.regs[reg::RDI] = dst;
+        assert!(mem.write_bytes(src, &[5]));
+        assert!(mem.write_bytes(dst, &[5]));
+        run(&mut cpu, &mut mem, 8);
+        assert_ne!(cpu.rflags & FLAG_ZF, 0, "equal operands set ZF");
+        assert_eq!(cpu.rflags & FLAG_CF, 0);
+        assert_eq!(cpu.regs[reg::RSI], src + 1);
+        assert_eq!(cpu.regs[reg::RDI], dst + 1);
+        assert_eq!(mem.read_bytes(src, 1), Some(vec![5]));
+        assert_eq!(mem.read_bytes(dst, 1), Some(vec![5]));
+
+        // 3 - 5 = -2: CF (unsigned borrow) and SF are both set.
+        let (mut cpu, mut mem) = machine(&[0xA6, 0xF4]);
+        cpu.regs[reg::RSI] = src;
+        cpu.regs[reg::RDI] = dst;
+        assert!(mem.write_bytes(src, &[3]));
+        assert!(mem.write_bytes(dst, &[5]));
+        run(&mut cpu, &mut mem, 8);
+        assert_ne!(cpu.rflags & FLAG_CF, 0);
+        assert_ne!(cpu.rflags & FLAG_SF, 0);
+        assert_eq!(cpu.rflags & FLAG_ZF, 0);
+    }
+
+    #[test]
+    fn cmpsq_respects_df_and_operand_width() {
+        let src = mem_base() + 0x400;
+        let dst = mem_base() + 0x500;
+        let (mut cpu, mut mem) = machine(&[0xFD, 0x48, 0xA7, 0xF4]);
+        cpu.regs[reg::RSI] = src;
+        cpu.regs[reg::RDI] = dst;
+        assert!(mem.write_u64(src, 9));
+        assert!(mem.write_u64(dst, 9));
+        run(&mut cpu, &mut mem, 8);
+        assert_ne!(cpu.rflags & FLAG_ZF, 0);
+        assert_eq!(cpu.regs[reg::RSI], src - 8);
+        assert_eq!(cpu.regs[reg::RDI], dst - 8);
+    }
+
+    #[test]
+    fn scas_compares_accumulator_minus_destination() {
+        let dst = mem_base() + 0x500;
+        // SCASB: AL=5, [RDI]=5
+        let (mut cpu, mut mem) = machine(&[0xB0, 0x05, 0xAE, 0xF4]);
+        cpu.regs[reg::RDI] = dst;
+        assert!(mem.write_bytes(dst, &[5]));
+        run(&mut cpu, &mut mem, 8);
+        assert_ne!(cpu.rflags & FLAG_ZF, 0);
+        assert_eq!(cpu.regs[reg::RDI], dst + 1);
+
+        // SCASW: AX=0x1234, [RDI]=0x1234
+        let (mut cpu, mut mem) = machine(&[0x66, 0xB8, 0x34, 0x12, 0x66, 0xAF, 0xF4]);
+        cpu.regs[reg::RDI] = dst;
+        assert!(mem.write_bytes(dst, &[0x34, 0x12]));
+        run(&mut cpu, &mut mem, 8);
+        assert_ne!(cpu.rflags & FLAG_ZF, 0);
+        assert_eq!(cpu.regs[reg::RDI], dst + 2);
+
+        // SCASD with unequal operands leaves ZF clear.
+        let (mut cpu, mut mem) = machine(&[0xB8, 7, 0, 0, 0, 0xAF, 0xF4]);
+        cpu.regs[reg::RDI] = dst;
+        assert!(mem.write_bytes(dst, &[8, 0, 0, 0]));
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.rflags & FLAG_ZF, 0);
+        assert_ne!(cpu.rflags & FLAG_CF, 0);
+    }
+
+    #[test]
+    fn string_memory_faults_are_structured_and_directional() {
+        // Unmapped source with MOVSB.
+        let (mut cpu, mut mem) = machine(&[0xA4]);
+        cpu.regs[reg::RSI] = 0;
+        cpu.regs[reg::RDI] = mem_base() + 0x500;
+        assert!(matches!(
+            cpu.step(&mut mem),
+            StepOutcome::Fault(CpuFault::Memory { write: false, .. })
+        ));
+
+        // Unmapped destination with STOSB.
+        let (mut cpu, mut mem) = machine(&[0xAA]);
+        cpu.regs[reg::RDI] = 0;
+        assert!(matches!(
+            cpu.step(&mut mem),
+            StepOutcome::Fault(CpuFault::Memory { write: true, .. })
+        ));
+
+        // Unmapped destination with SCASB (read fault).
+        let (mut cpu, mut mem) = machine(&[0xAE]);
+        cpu.regs[reg::RDI] = 0;
+        assert!(matches!(
+            cpu.step(&mut mem),
+            StepOutcome::Fault(CpuFault::Memory { write: false, .. })
+        ));
+    }
+
+    fn mem_base() -> u64 {
+        0x1_0000
     }
 }
