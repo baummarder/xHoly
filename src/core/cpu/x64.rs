@@ -3549,12 +3549,13 @@ mod tests {
 
     impl Flat {
         fn new(code: &[u8]) -> Self {
+            Self::with_base(code, 0x1_0000)
+        }
+
+        fn with_base(code: &[u8], base: u64) -> Self {
             let mut data = vec![0u8; 0x2000];
             data[..code.len()].copy_from_slice(code);
-            Self {
-                base: 0x1_0000,
-                data,
-            }
+            Self { base, data }
         }
 
         fn stack_top(&self) -> u64 {
@@ -5729,6 +5730,89 @@ mod tests {
             cpu.step(&mut mem),
             StepOutcome::Fault(CpuFault::StackOverflow { .. })
         ));
+    }
+
+    // ---- M63 Phase E: 16-bit near CALL / RET -----------------------------
+
+    /// Low-address machine: a 16-bit return address can only reach the
+    /// first 64 KiB, so these tests use a flat buffer based at zero.
+    fn machine_low(code: &[u8], rsp: u64) -> (X64Cpu, Flat) {
+        let mem = Flat::with_base(code, 0);
+        let mut cpu = X64Cpu::new();
+        cpu.rip = 0;
+        cpu.regs[reg::RSP] = rsp;
+        (cpu, mem)
+    }
+
+    #[test]
+    fn call_rel32_with_16bit_operand_pushes_a_word_return_address() {
+        let mut code = vec![
+            0x66, 0xE8, 0x1A, 0x00, 0x00, 0x00, // call rel32 → 0x20
+            0x90, //                               nop
+            0xF4, //                               hlt
+        ];
+        code.resize(0x20, 0);
+        code.extend_from_slice(&[
+            0xB8, 0x2A, 0x00, 0x00, 0x00, // mov eax, 42 (callee)
+            0x66, 0xC3, //                   ret with 16-bit operand
+        ]);
+        let (mut cpu, mut mem) = machine_low(&code, 0x1000);
+        let outcomes = run(&mut cpu, &mut mem, 12);
+        assert_eq!(outcomes.last(), Some(&StepOutcome::Halted));
+        assert_eq!(cpu.regs[reg::RAX], 42);
+        assert_eq!(cpu.regs[reg::RSP], 0x1000, "word call/ret balances RSP");
+        assert_eq!(mem.read_bytes(0xFFE, 2), Some(vec![0x06, 0x00]));
+        assert_eq!(cpu.rip, 8);
+    }
+
+    #[test]
+    fn ret_imm16_pops_a_word_then_adjusts_rsp() {
+        let code = [
+            0x66, 0xC2, 0x04, 0x00, // ret 4 (16-bit operand)
+            0xB8, 0x63, 0x00, 0x00, 0x00, // mov eax, 99
+            0xF4, //                   hlt
+        ];
+        let (mut cpu, mut mem) = machine_low(&code, 0x1000);
+        assert!(mem.write_bytes(0x1000, &[0x04, 0x00])); // return to offset 4
+        let outcomes = run(&mut cpu, &mut mem, 8);
+        assert_eq!(outcomes.last(), Some(&StepOutcome::Halted));
+        assert_eq!(cpu.regs[reg::RAX], 99);
+        assert_eq!(cpu.regs[reg::RSP], 0x1006);
+    }
+
+    #[test]
+    fn indirect_call_with_16bit_operand_reads_a_word_target() {
+        let mut code = vec![
+            0x66, 0xFF, 0x14, 0x25, 0x00, 0x18, 0x00, 0x00, // call word [0x1800]
+            0xF4, // hlt
+        ];
+        code.resize(0x30, 0);
+        code.extend_from_slice(&[
+            0xB8, 0x2A, 0x00, 0x00, 0x00, // mov eax, 42 at 0x30
+            0x66, 0xC3, //                   ret
+        ]);
+        let (mut cpu, mut mem) = machine_low(&code, 0x1000);
+        assert!(mem.write_bytes(0x1800, &[0x30, 0x00]));
+        let outcomes = run(&mut cpu, &mut mem, 12);
+        assert_eq!(outcomes.last(), Some(&StepOutcome::Halted));
+        assert_eq!(cpu.regs[reg::RAX], 42);
+        assert_eq!(cpu.regs[reg::RSP], 0x1000);
+        assert_eq!(mem.read_bytes(0xFFE, 2), Some(vec![0x08, 0x00]));
+    }
+
+    #[test]
+    fn far_transfers_remain_explicit_faults() {
+        for code in [
+            [0x9Au8, 0, 0, 0, 0, 0, 0, 0],
+            [0xCB, 0, 0, 0, 0, 0, 0, 0],
+            [0xEA, 0, 0, 0, 0, 0, 0, 0],
+        ] {
+            let (mut cpu, mut mem) = machine_low(&code, 0x1000);
+            assert!(matches!(
+                cpu.step(&mut mem),
+                StepOutcome::Fault(CpuFault::IllegalInstruction { .. })
+            ));
+        }
     }
 
     fn mem_base() -> u64 {
