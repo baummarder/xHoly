@@ -540,6 +540,7 @@ fn mnemonic_for<M: GuestMemory>(
         Some(0) => Some("inc"),
         Some(1) => Some("dec"),
         Some(2) => Some("call"),
+        Some(6) => Some("push"),
         _ => None,
     };
     let group3 = match sub(modrm) {
@@ -559,13 +560,13 @@ fn mnemonic_for<M: GuestMemory>(
         0xF9 => "stc",
         0xFC => "cld",
         0xFD => "std",
-        0xC3 => "ret",
         0xE3 => "jrcxz",
         0xE2 => "loop",
         0xE1 => "loope",
         0xE0 => "loopne",
-        0x50..=0x57 => "push",
-        0x58..=0x5F => "pop",
+        0x50..=0x57 | 0x68 | 0x6A => "push",
+        0x58..=0x5F | 0x8F => "pop",
+        0xC2 | 0xC3 => "ret",
         0xB0..=0xBF => "mov",
         0xC0 | 0xC1 | 0xD0 | 0xD1 | 0xD2 | 0xD3 => match sub(modrm) {
             Some(0) => "rol",
@@ -979,6 +980,9 @@ impl X64Cpu {
             4
         };
         let mask: u64 = size_mask(width);
+        // In 64-bit mode the default stack-operand size is 64 bits;
+        // 0x66 selects 16-bit stack data. Stack addressing remains 64-bit.
+        let stack_width: u8 = if opsize_override { 2 } else { 8 };
         // Repeat prefixes are only meaningful on string instructions;
         // every other combination is rejected explicitly.
         let is_string_op = matches!(
@@ -988,12 +992,6 @@ impl X64Cpu {
         if rep.is_some() && !is_string_op {
             return illegal(start, rep_byte, "repeat prefix on a non-string instruction");
         }
-        // A 16-bit stack push/pop would change the stack-frame width;
-        // this interpreter deliberately does not support that encoding.
-        if opsize_override && (0x50..=0x5F).contains(&opcode) {
-            return illegal(start, opcode, "16-bit PUSH/POP is not supported");
-        }
-
         // One shared context builder for all string forms (M62/M63).
         let string_ctx = |operand_width: u8, effective_rep: Option<RepMode>| StringContext {
             width: operand_width,
@@ -1053,27 +1051,81 @@ impl X64Cpu {
                     ),
                 )
             }
-            // RET
-            0xC3 => match self.pop(mem, start) {
-                Ok(target) => Flow::Jump(target),
+            // Near RET (C3) and RET imm16 (C2) with the current stack width.
+            0xC3 => match self.pop_width(mem, stack_width, start) {
+                Ok(target) => Flow::Jump(target & size_mask(stack_width)),
                 Err(fault) => Flow::Fault(fault),
             },
-            // PUSH r64
+            0xC2 => {
+                let adjustment = match fetch_u16(mem, cur) {
+                    Ok(v) => u64::from(v),
+                    Err(flow) => return flow,
+                };
+                match self.pop_width(mem, stack_width, start) {
+                    Ok(target) => {
+                        self.regs[reg::RSP] = self.regs[reg::RSP].wrapping_add(adjustment);
+                        Flow::Jump(target & size_mask(stack_width))
+                    }
+                    Err(fault) => Flow::Fault(fault),
+                }
+            }
+            // PUSH r16/r64 and POP r16/r64.
             0x50..=0x57 => {
                 let index = (opcode - 0x50) as usize + if rex & 0x1 != 0 { 8 } else { 0 };
-                let value = self.regs[index];
-                match self.push(mem, value, start) {
+                let value = self.regs[index] & size_mask(stack_width);
+                match self.push_width(mem, value, stack_width, start) {
                     Ok(()) => Flow::Next,
                     Err(fault) => Flow::Fault(fault),
                 }
             }
-            // POP r64
             0x58..=0x5F => {
                 let index = (opcode - 0x58) as usize + if rex & 0x1 != 0 { 8 } else { 0 };
-                match self.pop(mem, start) {
+                match self.pop_width(mem, stack_width, start) {
                     Ok(value) => {
-                        self.regs[index] = value;
+                        self.write_register_width(index, stack_width, value);
                         Flow::Next
+                    }
+                    Err(fault) => Flow::Fault(fault),
+                }
+            }
+            // PUSH imm8 (6A) / imm32 or imm16 (68).
+            0x6A | 0x68 => {
+                let immediate = if opcode == 0x6A {
+                    match fetch_u8(mem, cur) {
+                        Ok(v) => v as i8 as i64 as u64,
+                        Err(flow) => return flow,
+                    }
+                } else if stack_width == 2 {
+                    match fetch_u16(mem, cur) {
+                        Ok(v) => u64::from(v),
+                        Err(flow) => return flow,
+                    }
+                } else {
+                    match fetch_u32(mem, cur) {
+                        Ok(v) => v as i32 as i64 as u64,
+                        Err(flow) => return flow,
+                    }
+                };
+                match self.push_width(mem, immediate, stack_width, start) {
+                    Ok(()) => Flow::Next,
+                    Err(fault) => Flow::Fault(fault),
+                }
+            }
+            // POP r/m16/64 (8F /0).
+            0x8F => {
+                let (reg_field, target) = match self.decode_target(mem, cur, rex) {
+                    Ok(v) => v,
+                    Err(flow) => return flow,
+                };
+                if reg_field & 0x7 != 0 {
+                    return illegal(start, opcode, "group 1A: only /0 POP is implemented");
+                }
+                match self.pop_width(mem, stack_width, start) {
+                    Ok(value) => {
+                        match self.write_target(mem, target, cur.rip, start, stack_width, value) {
+                            Ok(()) => Flow::Next,
+                            Err(fault) => Flow::Fault(fault),
+                        }
                     }
                     Err(fault) => Flow::Fault(fault),
                 }
@@ -1327,8 +1379,8 @@ impl X64Cpu {
                     Err(flow) => return flow,
                 };
                 let target = cur.rip.wrapping_add(rel as u64);
-                match self.push(mem, cur.rip, start) {
-                    Ok(()) => Flow::Jump(target),
+                match self.push_width(mem, cur.rip, stack_width, start) {
+                    Ok(()) => Flow::Jump(target & size_mask(stack_width)),
                     Err(fault) => Flow::Fault(fault),
                 }
             }
@@ -2039,24 +2091,32 @@ impl X64Cpu {
                         Err(fault) => Flow::Fault(fault),
                     };
                 }
+                // FF /6 PUSH r/m16/r/m64 (M63).
+                if reg_field & 0x7 == 6 {
+                    let value = match self.read_sized(mem, target, cur.rip, start, stack_width) {
+                        Ok(v) => v,
+                        Err(fault) => return Flow::Fault(fault),
+                    };
+                    return match self.push_width(mem, value, stack_width, start) {
+                        Ok(()) => Flow::Next,
+                        Err(fault) => Flow::Fault(fault),
+                    };
+                }
                 if reg_field != 2 {
                     return illegal(
                         start,
                         opcode,
-                        "group 5: only /0 INC, /1 DEC and /2 CALL are implemented",
+                        "group 5: only /0 INC, /1 DEC, /2 CALL and /6 PUSH are implemented",
                     );
-                }
-                if opsize_override {
-                    return illegal(start, opcode, "16-bit CALL is not supported");
                 }
                 match target {
                     Target::Reg(index) => {
-                        let call_target = self.regs[index];
+                        let call_target = self.regs[index] & size_mask(stack_width);
                         // M41: only explicitly registered guest vtable slot
                         // addresses become HLE transitions. Unknown register
                         // targets keep the original jump behaviour.
                         let hle = self.hle_targets.contains(&call_target);
-                        match self.push(mem, cur.rip, start) {
+                        match self.push_width(mem, cur.rip, stack_width, start) {
                             Ok(()) if hle => Flow::HleCall(call_target, true),
                             Ok(()) => Flow::Jump(call_target),
                             Err(fault) => Flow::Fault(fault),
@@ -2071,12 +2131,12 @@ impl X64Cpu {
                             // HLE transition: push the return address and
                             // let the pipeline dispatch the import. The
                             // stale slot contents are never read.
-                            return match self.push(mem, cur.rip, start) {
+                            return match self.push_width(mem, cur.rip, stack_width, start) {
                                 Ok(()) => Flow::HleCall(addr, false),
                                 Err(fault) => Flow::Fault(fault),
                             };
                         }
-                        let call_target = match mem.read_u64(addr) {
+                        let bytes = match mem.read_bytes(addr, stack_width as usize) {
                             Some(v) => v,
                             None => {
                                 return Flow::Fault(CpuFault::Memory {
@@ -2086,7 +2146,11 @@ impl X64Cpu {
                                 })
                             }
                         };
-                        match self.push(mem, cur.rip, start) {
+                        let mut call_target = 0u64;
+                        for (i, byte) in bytes.iter().enumerate() {
+                            call_target |= u64::from(*byte) << (8 * i);
+                        }
+                        match self.push_width(mem, cur.rip, stack_width, start) {
                             Ok(()) => Flow::Jump(call_target),
                             Err(fault) => Flow::Fault(fault),
                         }
@@ -2613,18 +2677,19 @@ impl X64Cpu {
         }
     }
 
-    /// Push a `u64` onto the guest stack (grows downwards).
+    /// Push a value with an explicit stack-operand width.
     ///
-    /// `rip` is only used to describe a fault. Refuses with a
-    /// structured [`CpuFault`] when the target is not mapped — guest
-    /// input can never cause a panic here.
-    pub fn push<M: GuestMemory>(
+    /// The stack *address* remains 64-bit in long mode; only the data
+    /// width changes (16 bits with `0x66`, 64 bits otherwise).
+    fn push_width<M: GuestMemory>(
         &mut self,
         mem: &mut M,
         value: u64,
+        width: u8,
         rip: u64,
     ) -> Result<(), CpuFault> {
-        let Some(new_rsp) = self.regs[reg::RSP].checked_sub(8) else {
+        let bytes = u64::from(width);
+        let Some(new_rsp) = self.regs[reg::RSP].checked_sub(bytes) else {
             return Err(CpuFault::StackOverflow {
                 rsp: 0,
                 bottom: self.stack_bounds.map_or(0, |b| b.bottom),
@@ -2641,7 +2706,10 @@ impl X64Cpu {
                     rip,
                 });
             }
-            if new_rsp.checked_add(8).is_none_or(|end| end > bounds.top) {
+            if new_rsp
+                .checked_add(bytes)
+                .is_none_or(|end| end > bounds.top)
+            {
                 return Err(CpuFault::StackUnderflow {
                     rsp: new_rsp,
                     bottom: bounds.bottom,
@@ -2650,7 +2718,7 @@ impl X64Cpu {
                 });
             }
         }
-        if !mem.write_u64(new_rsp, value) {
+        if !mem.write_bytes(new_rsp, &value.to_le_bytes()[..width as usize]) {
             return Err(CpuFault::Memory {
                 addr: new_rsp,
                 write: true,
@@ -2661,8 +2729,23 @@ impl X64Cpu {
         Ok(())
     }
 
-    /// Pop a `u64` from the guest stack.
-    fn pop<M: GuestMemory>(&mut self, mem: &M, rip: u64) -> Result<u64, CpuFault> {
+    /// Push a `u64` onto the guest stack (grows downwards).
+    ///
+    /// `rip` is only used to describe a fault. Refuses with a
+    /// structured [`CpuFault`] when the target is not mapped — guest
+    /// input can never cause a panic here.
+    pub fn push<M: GuestMemory>(
+        &mut self,
+        mem: &mut M,
+        value: u64,
+        rip: u64,
+    ) -> Result<(), CpuFault> {
+        self.push_width(mem, value, 8, rip)
+    }
+
+    /// Pop a value with an explicit stack-operand width.
+    fn pop_width<M: GuestMemory>(&mut self, mem: &M, width: u8, rip: u64) -> Result<u64, CpuFault> {
+        let bytes = u64::from(width);
         let rsp = self.regs[reg::RSP];
         if let Some(bounds) = self.stack_bounds {
             if rsp < bounds.bottom {
@@ -2673,7 +2756,7 @@ impl X64Cpu {
                     rip,
                 });
             }
-            if rsp.checked_add(8).is_none_or(|end| end > bounds.top) {
+            if rsp.checked_add(bytes).is_none_or(|end| end > bounds.top) {
                 return Err(CpuFault::StackUnderflow {
                     rsp,
                     bottom: bounds.bottom,
@@ -2682,13 +2765,24 @@ impl X64Cpu {
                 });
             }
         }
-        let value = mem.read_u64(rsp).ok_or(CpuFault::Memory {
-            addr: rsp,
-            write: false,
-            rip,
-        })?;
-        self.regs[reg::RSP] = rsp.wrapping_add(8);
+        let bytes_read = mem
+            .read_bytes(rsp, width as usize)
+            .ok_or(CpuFault::Memory {
+                addr: rsp,
+                write: false,
+                rip,
+            })?;
+        let mut value = 0u64;
+        for (i, byte) in bytes_read.iter().enumerate() {
+            value |= u64::from(*byte) << (8 * i);
+        }
+        self.regs[reg::RSP] = rsp.wrapping_add(bytes);
         Ok(value)
+    }
+
+    /// Pop a `u64` from the guest stack.
+    fn pop<M: GuestMemory>(&mut self, mem: &M, rip: u64) -> Result<u64, CpuFault> {
+        self.pop_width(mem, 8, rip)
     }
 
     /// Evaluate a condition-code against the modelled flags (M43: PF
@@ -4915,18 +5009,15 @@ mod tests {
 
     #[test]
     fn unsupported_operand_size_combinations_fault_explicitly() {
-        // 16-bit PUSH changes the stack frame width and is rejected.
-        let (mut cpu, mut mem) = machine(&[0x66, 0x50]);
-        assert!(matches!(
-            cpu.step(&mut mem),
-            StepOutcome::Fault(CpuFault::IllegalInstruction { .. })
-        ));
-        // 16-bit indirect CALL is not supported.
-        let (mut cpu, mut mem) = machine(&[0x66, 0xFF, 0xD0]);
-        assert!(matches!(
-            cpu.step(&mut mem),
-            StepOutcome::Fault(CpuFault::IllegalInstruction { .. })
-        ));
+        // 16-bit PUSH/POP/CALL are now implemented; far transfers still
+        // require an execution environment this interpreter does not have.
+        for code in [[0x9Au8, 0x00], [0xCB, 0], [0xEA, 0x00]] {
+            let (mut cpu, mut mem) = machine(&code);
+            assert!(matches!(
+                cpu.step(&mut mem),
+                StepOutcome::Fault(CpuFault::IllegalInstruction { .. })
+            ));
+        }
     }
 
     // ---- M61-E: virtual environment instructions -------------------------
@@ -5552,6 +5643,92 @@ mod tests {
         assert_eq!(cpu.regs[reg::RSI], 0x203);
         assert_eq!(cpu.regs[reg::RDI], 0x1_0303);
         assert_eq!(cpu.regs[reg::RCX], 0);
+    }
+
+    // ---- M63 Phase D: 16-bit PUSH / POP ----------------------------------
+
+    #[test]
+    fn push_pop_16bit_preserve_upper_register_bits_and_rsp() {
+        // mov rdx,0xFFFFFFFF00000000 ; mov rax,imm64 ; mov bx,0xAAAA ;
+        // push bx ; pop dx
+        let code = [
+            0x48, 0xBA, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, // mov rdx, imm64
+            0x48, 0xB8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, // mov rax, imm64
+            0x48, 0xBB, 0x00, 0xAA, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, // mov rbx, imm64
+            0x66, 0xBB, 0xAA, 0xAA, //                   mov bx, 0xAAAA
+            0x66, 0x53, //                               push bx
+            0x66, 0x5A, //                               pop dx
+            0xF4,
+        ];
+        let (mut cpu, mut mem) = machine(&code);
+        let rsp = cpu.regs[reg::RSP];
+        run(&mut cpu, &mut mem, 12);
+        assert_eq!(cpu.regs[reg::RBX], 0x1122_3344_5566_AAAA);
+        assert_eq!(cpu.regs[reg::RDX], 0xFFFF_FFFF_0000_AAAA);
+        assert_eq!(cpu.regs[reg::RAX], 0x1122_3344_5566_7788);
+        assert_eq!(cpu.regs[reg::RSP], rsp, "16-bit push/pop balance the stack");
+        assert_eq!(mem.read_bytes(rsp - 2, 2), Some(vec![0xAA, 0xAA]));
+    }
+
+    #[test]
+    fn push_imm16_and_imm8_use_the_stack_operand_width() {
+        // push imm16 0x1234 ; pop ax
+        let code = [0x66, 0x68, 0x34, 0x12, 0x66, 0x58, 0xF4];
+        let (mut cpu, mut mem) = machine(&code);
+        cpu.regs[reg::RAX] = u64::MAX;
+        let rsp = cpu.regs[reg::RSP];
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 0xFFFF_FFFF_FFFF_1234);
+        assert_eq!(cpu.regs[reg::RSP], rsp);
+        assert_eq!(mem.read_bytes(rsp - 2, 2), Some(vec![0x34, 0x12]));
+
+        // 66 6A FF: sign-extended imm8 pushed as a 16-bit value.
+        let code = [0x66, 0x6A, 0xFF, 0x66, 0x58, 0xF4];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 0xFFFF);
+    }
+
+    #[test]
+    fn push_and_pop_memory_forms_use_two_byte_stack_slots() {
+        let value_addr = mem_base() + 0x200;
+        // push word [rax]
+        let code = [0x66, 0xFF, 0x30, 0xF4];
+        let (mut cpu, mut mem) = machine(&code);
+        cpu.regs[reg::RAX] = value_addr;
+        assert!(mem.write_bytes(value_addr, &[0x78, 0x56]));
+        let rsp = cpu.regs[reg::RSP];
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RSP], rsp - 2);
+        assert_eq!(mem.read_bytes(rsp - 2, 2), Some(vec![0x78, 0x56]));
+
+        // pop word [rax]
+        let code = [0x66, 0x8F, 0x00, 0xF4];
+        let (mut cpu, mut mem) = machine(&code);
+        cpu.regs[reg::RAX] = value_addr;
+        assert!(mem.write_bytes(cpu.regs[reg::RSP], &[0x34, 0x12]));
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(mem.read_bytes(value_addr, 2), Some(vec![0x34, 0x12]));
+        assert_eq!(cpu.regs[reg::RSP], rsp + 2);
+    }
+
+    #[test]
+    fn stack_faults_are_reported_for_16bit_forms() {
+        // A 16-bit POP at an unmapped stack pointer must fault.
+        let (mut cpu, mut mem) = machine(&[0x66, 0x58]);
+        cpu.regs[reg::RSP] = 0;
+        assert!(matches!(
+            cpu.step(&mut mem),
+            StepOutcome::Fault(CpuFault::Memory { write: false, .. })
+        ));
+        // A 16-bit PUSH with RSP=0 underflows the stack before touching
+        // memory; that is a structured stack fault, not a host panic.
+        let (mut cpu, mut mem) = machine(&[0x66, 0x50]);
+        cpu.regs[reg::RSP] = 0;
+        assert!(matches!(
+            cpu.step(&mut mem),
+            StepOutcome::Fault(CpuFault::StackOverflow { .. })
+        ));
     }
 
     fn mem_base() -> u64 {

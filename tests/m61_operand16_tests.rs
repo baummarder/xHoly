@@ -40,9 +40,11 @@ fn operand16_guest_failure_path_is_not_reported_as_success() {
 }
 
 #[test]
-fn unsupported_operand_size_prefix_faults_in_a_guest() {
+fn unsupported_far_transfer_faults_in_a_guest() {
     let mut bytes = pe64::synthetic_pe_calling("xmem.dll", "XMemAlloc");
-    let code = [0x66, 0x50, 0xC3]; // 16-bit PUSH is unsupported
+    // 16-bit PUSH/CALL are supported since M63; far RET still needs an
+    // execution environment this interpreter does not provide.
+    let code = [0xCB]; // far RET
     bytes[0x400..0x400 + code.len()].copy_from_slice(&code);
     let (report, _session) = run_guest(bytes, 1_000);
     assert!(matches!(
