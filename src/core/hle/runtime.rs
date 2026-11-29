@@ -539,6 +539,14 @@ impl HleRuntime {
             .map(|r| r.arity)
     }
 
+    /// ABI knowledge state from the registry for a symbol.
+    pub fn abi_knowledge(&self, module: &str, symbol: &str) -> crate::core::hle::AbiKnowledge {
+        self.registry
+            .function_meta(module, symbol)
+            .map(|m| m.abi)
+            .unwrap_or(crate::core::hle::AbiKnowledge::Unknown)
+    }
+
     /// Look up an implementation's evidence without calling it.
     pub fn implementation_evidence(&self, module: &str, symbol: &str) -> Option<&'static str> {
         self.impls
@@ -553,6 +561,22 @@ impl HleRuntime {
     pub fn dispatch(&mut self, module: &str, symbol: &str, args: &[HleValue]) -> DispatchResult {
         let key = (module.to_lowercase(), symbol.to_lowercase());
         let result = if let Some(registered) = self.impls.get(&key) {
+            if self.abi_knowledge(module, symbol) == crate::core::hle::AbiKnowledge::Unknown {
+                self.stats.failed += 1;
+                let failure = DispatchFailure::Fault(HleFault::InvalidArgument("unknown ABI"));
+                let detail = failure.to_string();
+                self.push_failure(module, symbol, &detail);
+                let r = DispatchResult {
+                    module: module.into(),
+                    symbol: symbol.into(),
+                    status: DispatchStatus::Failed,
+                    value: None,
+                    detail,
+                    failure: Some(failure),
+                };
+                self.push_dispatch_record(&r, args.len());
+                return r;
+            }
             let func = registered.func;
             let evidence = registered.evidence;
             match func(&mut self.context, args) {
