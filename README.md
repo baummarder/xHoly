@@ -248,7 +248,7 @@ This validates a **synthetic connected execution path**. It does not demonstrate
 
 - **No retail Xbox game has been verified to boot or run.**
 - The `X64Cpu` interpreter has no SSE/SSE2/AVX state (a separate WASM JIT research branch models some SIMD, but it is not the PE guest path).
-- Integer operand sizes 8/16/32/64 and the documented MOV/ALU/MUL/DIV/bit/atomic-style/environment families are implemented; SSE/AVX, string instructions, `LOCK`, system calls and most other system instructions are absent.
+- Integer operand sizes 8/16/32/64 and the documented MOV/ALU/MUL/DIV/bit/atomic-style/environment families are implemented, along with MOVS/STOS/LODS/CMPS/SCAS and bounded REP/REPE/REPNE. SSE/AVX, `LOCK`, address-size override, system calls and most other system instructions are absent.
 - No complete Xbox kernel ABI; XAM ordinals come from Xbox 360 material and are not used as evidence.
 - No Gen9 GPU, no D3D12-XS device/resources/draw calls, no shader translation.
 - No GDK dependency and no proprietary SDK material.
@@ -355,7 +355,7 @@ Bug reports should include the exact command, fixture or PE file, and an exporte
 | Unknown | 13 |
 | Registered foundation implementations | 9 |
 | xHoly VM modules / services (not Xbox APIs) | 5 / 22 |
-| x86-64 interpreter unit tests | 81 |
+| x86-64 interpreter unit tests | 96 |
 
 ### Progress report (derived)
 

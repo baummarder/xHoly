@@ -32,6 +32,14 @@ carry-in). CMP remains flag-only; logic ops clear AF deterministically.
   with `CpuFault::IllegalInstruction`; 16-bit PUSH/POP/CALL are also
   explicitly unsupported.
 
+## M62 string instructions
+
+`CMPS`/`SCAS` perform `source - destination` and
+`accumulator - destination` through the same `alu` CMP path, so the
+six arithmetic flags are identical to an ordinary `CMP`. `MOVS`, `STOS`
+and `LODS` never change flags. Repeated forms terminate on RCX and, for
+`REPE`/`REPNE`, on ZF; see `docs/research/M62-STRING-MEGA.md`.
+
 ## References
 
 <https://www.felixcloutier.com/x86/adc> ·

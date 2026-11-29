@@ -36,6 +36,8 @@
 //! | Advanced arithmetic (M61-C) | `CMPXCHG` (`0F B0/B1`), `XADD` (`0F C0/C1`), accumulator imm32 (`05/0D/.../3D`); single-threaded, no LOCK support |
 //! | Operand size (M61-D) | `0x66` selects 16-bit operands for MOV/ALU/TEST/MUL/IMUL/DIV/IDIV/INC/DEC/shifts/rotates/XCHG/CMPXCHG/XADD/bit ops; `REX.W` overrides; 16-bit PUSH/CALL fault explicitly |
 //! | Virtual environment (M61-E) | deterministic `CPUID` (`0F A2`) leaves 0/1, `RDTSC` (`0F 31`) from retired instructions, `CLC`/`STC`/`CMC`/`CLD`/`STD`, guest-only FS/GS segment bases |
+//! | String ops (M62) | `MOVS` (`A4/A5`), `STOS` (`AA/AB`), `LODS` (`AC/AD`), `CMPS` (`A6/A7`), `SCAS` (`AE/AF`) at byte/word/dword/qword width; DF-controlled RSI/RDI stepping |
+//! | Repeat (M62) | `F3` REP (MOVS/STOS/LODS), `F3` REPE and `F2` REPNE (CMPS/SCAS); RCX count, ZF-based early exit, bounded 4096 iterations per step |
 //! | Branches | `JMP rel8/rel32` (`EB`, `E9`), `Jcc rel8/rel32` (`70..7F`, `0F 80..8F`), `JRCXZ` (`E3`), `LOOP/LOOPE/LOOPNE` (`E2/E1/E0`), `CALL rel32` (`E8`), `CALL r/m64` (`FF /2`) |
 //! | Stack | `PUSH r64` (`50+r`), `POP r64` (`58+r`), `RET` (`C3`) |
 //! | System | `NOP` (`90`), `HLT` (`F4`) |
