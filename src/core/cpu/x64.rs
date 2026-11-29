@@ -34,16 +34,18 @@
 //! | Byte ops (M61-B) | `XCHG r/m8, r8` (`86`), `INC`/`DEC r/m8` (`FE /0,/1`) |
 //! | Bit ops (M61-B) | `BSF`/`BSR` (`0F BC/BD`), `BT`/`BTS`/`BTR`/`BTC` (`0F A3/AB/B3/BB`) with register and memory bit strings |
 //! | Advanced arithmetic (M61-C) | `CMPXCHG` (`0F B0/B1`), `XADD` (`0F C0/C1`), accumulator imm32 (`05/0D/.../3D`); single-threaded, no LOCK support |
+//! | Operand size (M61-D) | `0x66` selects 16-bit operands for MOV/ALU/TEST/MUL/IMUL/DIV/IDIV/INC/DEC/shifts/rotates/XCHG/CMPXCHG/XADD/bit ops; `REX.W` overrides; 16-bit PUSH/CALL fault explicitly |
 //! | Branches | `JMP rel8/rel32` (`EB`, `E9`), `Jcc rel8/rel32` (`70..7F`, `0F 80..8F`), `JRCXZ` (`E3`), `LOOP/LOOPE/LOOPNE` (`E2/E1/E0`), `CALL rel32` (`E8`), `CALL r/m64` (`FF /2`) |
 //! | Stack | `PUSH r64` (`50+r`), `POP r64` (`58+r`), `RET` (`C3`) |
 //! | System | `NOP` (`90`), `HLT` (`F4`) |
 //!
 //! Addressing modes: register, `[reg]`, `[reg+disp8/32]`, SIB
 //! (`[reg+index*scale+disp]`) and RIP-relative. Byte operands are supported
-//! for the MOV/ALU/TEST family above (M60) and for XCHG/INC/DEC,
-//! shifts/rotates and bit operations (M61-B); 16-bit operands (`0x66`
-//! prefix), `LOCK`/`REP` prefixes, `INT`/`INT3` and far jumps are
-//! **not** implemented and fault explicitly.
+//! for the MOV/ALU/TEST family above (M60), for XCHG/INC/DEC,
+//! shifts/rotates and bit operations (M61-B), and for the 16-bit
+//! operand-size override (M61-D). `LOCK`/`REP`/address-size prefixes,
+//! 16-bit PUSH/CALL, `INT`/`INT3` and far jumps are **not** implemented
+//! and fault explicitly.
 //! `LEA` is implemented (`8D /r`) and does not access memory.
 //!
 //! # Flags
@@ -424,9 +426,28 @@ fn fetch_u8<M: GuestMemory>(mem: &M, cur: &mut Cursor) -> Result<u8, Flow> {
     Ok(fetch_bytes(mem, cur, 1)?[0])
 }
 
+fn fetch_u16<M: GuestMemory>(mem: &M, cur: &mut Cursor) -> Result<u16, Flow> {
+    let b = fetch_bytes(mem, cur, 2)?;
+    Ok(u16::from_le_bytes(b.try_into().unwrap()))
+}
+
 fn fetch_u32<M: GuestMemory>(mem: &M, cur: &mut Cursor) -> Result<u32, Flow> {
     let b = fetch_bytes(mem, cur, 4)?;
     Ok(u32::from_le_bytes(b.try_into().unwrap()))
+}
+
+/// Fetch the immediate companion of a 16/32/64-bit ALU or MOV form:
+/// `imm16` for a 16-bit operand, `imm32` (sign-extended) otherwise.
+fn fetch_sized_immediate<M: GuestMemory>(
+    mem: &M,
+    cur: &mut Cursor,
+    width: u8,
+) -> Result<u64, Flow> {
+    if width == 2 {
+        Ok(u64::from(fetch_u16(mem, cur)?))
+    } else {
+        Ok(fetch_u32(mem, cur)? as i32 as i64 as u64)
+    }
 }
 
 fn fetch_u64<M: GuestMemory>(mem: &M, cur: &mut Cursor) -> Result<u64, Flow> {
@@ -755,25 +776,48 @@ impl X64Cpu {
     /// Decode and execute one instruction.
     fn execute<M: GuestMemory>(&mut self, mem: &mut M, cur: &mut Cursor) -> Flow {
         let start = cur.start;
-        // A REX prefix must directly precede the opcode.
+        // Prefix decoding (M61-D). A REX prefix must directly precede the
+        // opcode; any later legacy prefix invalidates it. The 0x66
+        // operand-size override selects 16-bit operands unless REX.W is
+        // present, in which case REX.W wins. Other legacy prefixes are
+        // rejected explicitly rather than silently ignored.
         let mut rex: u8 = 0;
-        let mut opcode = match fetch_u8(mem, cur) {
+        let mut opsize_override = false;
+        let mut first = match fetch_u8(mem, cur) {
             Ok(b) => b,
             Err(flow) => return flow,
         };
-        while (0x40..=0x4F).contains(&opcode) {
-            rex = opcode;
-            opcode = match fetch_u8(mem, cur) {
+        loop {
+            match first {
+                0x66 => {
+                    opsize_override = true;
+                    rex = 0;
+                }
+                0x67 | 0xF0 | 0xF2 | 0xF3 => {
+                    return illegal(start, first, "unsupported legacy prefix");
+                }
+                0x40..=0x4F => rex = first,
+                _ => break,
+            }
+            first = match fetch_u8(mem, cur) {
                 Ok(b) => b,
                 Err(flow) => return flow,
             };
         }
-        let width: u8 = if rex & 0x8 != 0 { 8 } else { 4 };
-        let mask: u64 = if width == 8 {
-            u64::MAX
+        let opcode = first;
+        let width: u8 = if rex & 0x8 != 0 {
+            8
+        } else if opsize_override {
+            2
         } else {
-            u32::MAX as u64
+            4
         };
+        let mask: u64 = size_mask(width);
+        // A 16-bit stack push/pop would change the stack-frame width;
+        // this interpreter deliberately does not support that encoding.
+        if opsize_override && (0x50..=0x5F).contains(&opcode) {
+            return illegal(start, opcode, "16-bit PUSH/POP is not supported");
+        }
 
         // Record the mnemonic before decoding operands so a later fault is
         // still attributed to the right instruction in the M35 trace.
@@ -811,17 +855,18 @@ impl X64Cpu {
             // MOV r32/r64, imm32/imm64
             0xB8..=0xBF => {
                 let index = (opcode - 0xB8) as usize + if rex & 0x1 != 0 { 8 } else { 0 };
-                let value = match width {
-                    8 => match fetch_u64(mem, cur) {
+                let value = if width == 8 {
+                    match fetch_u64(mem, cur) {
                         Ok(v) => v,
                         Err(flow) => return flow,
-                    },
-                    _ => match fetch_u32(mem, cur) {
-                        Ok(v) => u64::from(v),
+                    }
+                } else {
+                    match fetch_sized_immediate(mem, cur, width) {
+                        Ok(v) => v,
                         Err(flow) => return flow,
-                    },
+                    }
                 };
-                self.regs[index] = value;
+                self.write_register_width(index, width, value);
                 Flow::Next
             }
             // MOV r/m, r
@@ -877,8 +922,8 @@ impl X64Cpu {
                 if reg_field != 0 {
                     return illegal(start, opcode, "group 3: only /0 MOV is implemented");
                 }
-                let immediate = match fetch_u32(mem, cur) {
-                    Ok(v) => v as i32 as i64 as u64,
+                let immediate = match fetch_sized_immediate(mem, cur, width) {
+                    Ok(v) => v,
                     Err(flow) => return flow,
                 };
                 match self.write_target(mem, target, cur.rip, start, width, immediate) {
@@ -913,8 +958,8 @@ impl X64Cpu {
                         Err(flow) => return flow,
                     }
                 } else {
-                    match fetch_u32(mem, cur) {
-                        Ok(v) => v as i32 as i64 as u64,
+                    match fetch_sized_immediate(mem, cur, width) {
+                        Ok(v) => v,
                         Err(flow) => return flow,
                     }
                 };
@@ -1211,10 +1256,10 @@ impl X64Cpu {
                     // BSWAP r32/r64 — byte order reversal, no flags (M49.4).
                     0xC8..=0xCF => {
                         let index = (second - 0xC8) as usize + if rex & 0x1 != 0 { 8 } else { 0 };
-                        self.regs[index] = if width == 8 {
-                            self.regs[index].swap_bytes()
-                        } else {
-                            (self.regs[index] as u32).swap_bytes() as u64
+                        self.regs[index] = match width {
+                            8 => self.regs[index].swap_bytes(),
+                            2 => u64::from((self.regs[index] as u16).swap_bytes()),
+                            _ => u64::from((self.regs[index] as u32).swap_bytes()),
                         };
                         Flow::Next
                     }
@@ -1464,21 +1509,21 @@ impl X64Cpu {
             // TEST EAX/RAX, imm32 — accumulator-implied, no ModRM byte.
             // The byte form A8 is handled by the M60 byte ALU family.
             0xA9 => {
-                let lhs = self.regs[reg::RAX];
-                let immediate = match fetch_u32(mem, cur) {
-                    Ok(v) => v as i32 as i64 as u64,
+                let lhs = self.regs[reg::RAX] & mask;
+                let immediate = match fetch_sized_immediate(mem, cur, width) {
+                    Ok(v) => v,
                     Err(flow) => return flow,
                 };
                 // Index 4 (AND) defines exactly the flags TEST defines.
                 let _ = self.alu(4, lhs, immediate, width);
                 Flow::Next
             }
-            // Accumulator ALU with imm32 (05/0D/.../3D, M61-C).
-            // The immediate is sign-extended for a 64-bit accumulator.
+            // Accumulator ALU with imm16/imm32 (05/0D/.../3D, M61-C/D).
+            // The imm32 is sign-extended for a 64-bit accumulator.
             0x05 | 0x0D | 0x15 | 0x1D | 0x25 | 0x2D | 0x35 | 0x3D => {
                 let index = (opcode >> 3) & 0x7;
-                let immediate = match fetch_u32(mem, cur) {
-                    Ok(v) => v as i32 as i64 as u64,
+                let immediate = match fetch_sized_immediate(mem, cur, width) {
+                    Ok(v) => v,
                     Err(flow) => return flow,
                 };
                 let carry_in = if matches!(index, 2 | 3) {
@@ -1587,12 +1632,13 @@ impl X64Cpu {
                         Err(flow) => return flow,
                     }
                 } else {
-                    match fetch_u32(mem, cur) {
-                        Ok(v) => v as i32 as i64 as u64,
+                    match fetch_sized_immediate(mem, cur, width) {
+                        Ok(v) => v,
                         Err(flow) => return flow,
                     }
                 };
-                self.regs[reg_field as usize] = self.imul(source, immediate, width);
+                let product = self.imul(source, immediate, width);
+                self.write_register_width(reg_field as usize, width, product);
                 Flow::Next
             }
             // Group 3: NOT /2, NEG /3 and MUL/IMUL/DIV/IDIV /4../7 (M61-A).
@@ -1720,6 +1766,9 @@ impl X64Cpu {
                         opcode,
                         "group 5: only /0 INC, /1 DEC and /2 CALL are implemented",
                     );
+                }
+                if opsize_override {
+                    return illegal(start, opcode, "16-bit CALL is not supported");
                 }
                 match target {
                     Target::Reg(index) => {
@@ -2085,8 +2134,9 @@ impl X64Cpu {
     ) -> Result<(), CpuFault> {
         match target {
             Target::Reg(index) => {
-                let mask = size_mask(width);
-                self.regs[index] = (self.regs[index] & !mask) | (value & mask);
+                // 8/16-bit writes preserve upper bits, 32-bit zero-extends,
+                // 64-bit replaces (the x86-64 destination rule).
+                self.write_register_width(index, width, value);
                 Ok(())
             }
             Target::Mem { .. } => {
@@ -2190,7 +2240,7 @@ impl X64Cpu {
         width: u8,
     ) -> Result<u64, CpuFault> {
         match target {
-            Target::Reg(index) => Ok(self.regs[index]),
+            Target::Reg(index) => Ok(self.regs[index] & size_mask(width)),
             Target::Mem { .. } => {
                 let addr = target.addr(next_rip).ok_or(CpuFault::IllegalInstruction {
                     rip,
@@ -2225,12 +2275,7 @@ impl X64Cpu {
     ) -> Result<(), CpuFault> {
         match target {
             Target::Reg(index) => {
-                // Narrower writes zero-extend, as x86-64 requires.
-                self.regs[index] = if width == 8 {
-                    value
-                } else {
-                    value & u32::MAX as u64
-                };
+                self.write_register_width(index, width, value);
                 Ok(())
             }
             Target::Mem { .. } => {
@@ -2699,20 +2744,20 @@ impl X64Cpu {
     /// full product is computed in `i128`, so both 32x32->64 and
     /// 64x64->128 cases are exact (M48.1).
     fn imul(&mut self, a: u64, b: u64, width: u8) -> u64 {
-        let (mask, sa, sb) = if width == 8 {
-            (u64::MAX, a as i64 as i128, b as i64 as i128)
-        } else {
-            (
+        let (mask, sa, sb) = match width {
+            8 => (u64::MAX, a as i64 as i128, b as i64 as i128),
+            2 => (0xFFFF, (a as u16 as i16) as i128, (b as u16 as i16) as i128),
+            _ => (
                 u32::MAX as u64,
                 (a as u32 as i32) as i128,
                 (b as u32 as i32) as i128,
-            )
+            ),
         };
         let full = sa * sb;
-        let fits = if width == 8 {
-            full >= i64::MIN as i128 && full <= i64::MAX as i128
-        } else {
-            full >= i32::MIN as i128 && full <= i32::MAX as i128
+        let fits = match width {
+            8 => full >= i64::MIN as i128 && full <= i64::MAX as i128,
+            2 => full >= i16::MIN as i128 && full <= i16::MAX as i128,
+            _ => full >= i32::MIN as i128 && full <= i32::MAX as i128,
         };
         let mut flags = self.rflags & !(FLAG_CF | FLAG_OF);
         if !fits {
@@ -3196,12 +3241,14 @@ mod tests {
             cpu.step(&mut mem),
             StepOutcome::Fault(CpuFault::IllegalInstruction { .. })
         ));
-        // The 0x66 operand-size prefix is not decoded.
-        let (mut cpu, mut mem) = machine(&[0x66, 0x83, 0xC0, 0x01]);
-        assert!(matches!(
-            cpu.step(&mut mem),
-            StepOutcome::Fault(CpuFault::IllegalInstruction { .. })
-        ));
+        // Address-size and LOCK/REP prefixes remain unsupported.
+        for prefix in [0x67u8, 0xF0, 0xF2, 0xF3] {
+            let (mut cpu, mut mem) = machine(&[prefix, 0x90]);
+            assert!(matches!(
+                cpu.step(&mut mem),
+                StepOutcome::Fault(CpuFault::IllegalInstruction { .. })
+            ));
+        }
         // Faulting instructions do not retire or advance the pointer.
         assert_eq!(cpu.instructions, 0);
     }
@@ -4236,6 +4283,131 @@ mod tests {
         let (mut cpu, mut mem) = machine(&code);
         run(&mut cpu, &mut mem, 8);
         assert_eq!(cpu.regs[reg::RAX], u64::MAX);
+    }
+
+    // ---- M61-D: 0x66 operand-size override -------------------------------
+
+    #[test]
+    fn operand_size_override_writes_only_the_low_word() {
+        let code = [
+            0x48, 0xB8, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, // mov rax, -1
+            0x66, 0xB8, 0x34, 0x12, // mov ax, 0x1234
+            0xF4,
+        ];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 0xFFFF_FFFF_FFFF_1234);
+    }
+
+    #[test]
+    fn operand_size_override_changes_alu_width_and_flags() {
+        let code = [
+            0x48, 0xB8, 0xF0, 0xDE, 0xBC, 0x9A, 0x78, 0x56, 0x34, 0x12, // mov rax, imm64
+            0x66, 0xB8, 0xFF, 0xFF, //                   mov ax, 0xFFFF
+            0x66, 0x83, 0xC0, 0x01, //                   add ax, 1
+            0xF4,
+        ];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 10);
+        assert_eq!(cpu.regs[reg::RAX], 0x1234_5678_9ABC_0000);
+        assert_ne!(cpu.rflags & FLAG_ZF, 0, "16-bit result wraps to zero");
+        assert_ne!(cpu.rflags & FLAG_CF, 0, "carry out of bit 15");
+    }
+
+    #[test]
+    fn rex_w_wins_over_operand_size_override() {
+        // 66 then REX.W: REX.W wins, so a full imm64 is consumed.
+        let code = [
+            0x66, 0x48, 0xB8, 0x78, 0x56, 0x34, 0x12, 0xEF, 0xCD, 0xAB,
+            0x90, // mov rax, imm64
+            0xF4,
+        ];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 0x90AB_CDEF_1234_5678);
+
+        // REX.W before 0x66: the later legacy prefix invalidates REX,
+        // so this is a 16-bit MOV with a 2-byte immediate.
+        let code = [
+            0x48, 0x66, 0xB8, 0x34, 0x12, // mov ax, 0x1234
+            0xF4,
+        ];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 8);
+        assert_eq!(cpu.regs[reg::RAX], 0x1234);
+    }
+
+    #[test]
+    fn operand_size_override_uses_word_memory_operands() {
+        let addr = 0x1_0200u64;
+        let code = [
+            0x48, 0xB9, 0x00, 0x02, 0x01, 0, 0, 0, 0, 0, // mov rcx, addr
+            0x66, 0xC7, 0x01, 0x34, 0x12, //             mov word [rcx], 0x1234
+            0x66, 0x8B, 0x01, //                         mov ax, [rcx]
+            0xF4,
+        ];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 10);
+        assert_eq!(cpu.regs[reg::RAX], 0x1234);
+        let bytes = mem.read_bytes(addr, 2).unwrap();
+        assert_eq!(bytes, vec![0x34, 0x12]);
+    }
+
+    #[test]
+    fn operand_size_override_applies_to_multiply_and_divide() {
+        let code = [
+            0x66, 0xB8, 0x00, 0x80, // mov ax, 0x8000
+            0x66, 0xB9, 0x02, 0x00, // mov cx, 2
+            0x66, 0xF7, 0xE1, //     mul cx -> DX:AX = 0x10000
+            0xF4,
+        ];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 10);
+        assert_eq!(cpu.regs[reg::RAX] & 0xFFFF, 0);
+        assert_eq!(cpu.regs[reg::RDX] & 0xFFFF, 1);
+        assert_ne!(cpu.rflags & (FLAG_CF | FLAG_OF), 0);
+
+        let code = [
+            0x66, 0xB8, 0x06, 0x00, // mov ax, 6
+            0x66, 0xB9, 0x02, 0x00, // mov cx, 2
+            0x66, 0xF7, 0xF1, //     div cx -> AX=3, DX=0
+            0xF4,
+        ];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 10);
+        assert_eq!(cpu.regs[reg::RAX] & 0xFFFF, 3);
+        assert_eq!(cpu.regs[reg::RDX] & 0xFFFF, 0);
+    }
+
+    #[test]
+    fn operand_size_override_applies_to_shifts_and_bit_scans() {
+        let code = [
+            0x66, 0xB8, 0x01, 0x80, // mov ax, 0x8001
+            0x66, 0xC1, 0xE0, 0x01, // shl ax, 1 -> 2
+            0x66, 0x0F, 0xBC, 0xC8, // bsf cx, ax -> 1
+            0xF4,
+        ];
+        let (mut cpu, mut mem) = machine(&code);
+        run(&mut cpu, &mut mem, 10);
+        assert_eq!(cpu.regs[reg::RAX], 2);
+        assert_eq!(cpu.regs[reg::RCX], 1);
+        assert_ne!(cpu.rflags & FLAG_CF, 0);
+    }
+
+    #[test]
+    fn unsupported_operand_size_combinations_fault_explicitly() {
+        // 16-bit PUSH changes the stack frame width and is rejected.
+        let (mut cpu, mut mem) = machine(&[0x66, 0x50]);
+        assert!(matches!(
+            cpu.step(&mut mem),
+            StepOutcome::Fault(CpuFault::IllegalInstruction { .. })
+        ));
+        // 16-bit indirect CALL is not supported.
+        let (mut cpu, mut mem) = machine(&[0x66, 0xFF, 0xD0]);
+        assert!(matches!(
+            cpu.step(&mut mem),
+            StepOutcome::Fault(CpuFault::IllegalInstruction { .. })
+        ));
     }
 
     #[test]

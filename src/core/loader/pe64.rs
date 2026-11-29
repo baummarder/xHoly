@@ -1002,6 +1002,37 @@ pub fn synthetic_atomic_guest() -> Vec<u8> {
     bytes
 }
 
+/// Successful exit marker written to `RAX` by the M61-D 16-bit guest.
+pub const SYNTHETIC_OPERAND16_RESULT: u64 = 0x4D64;
+
+/// Entry code of the M61-D operand-size guest (RVA `0x1000`).
+///
+/// Uses `0x66`-prefixed MOV/ADD/CMP/DIV forms and verifies each result
+/// before returning. Failure always returns `RAX = 0`.
+pub const SYNTHETIC_OPERAND16_CODE: &[u8] = &[
+    0x48, 0xB8, 0xF0, 0xFF, 0xBC, 0x9A, 0x78, 0x56, 0x34, 0x12, // mov rax, imm64
+    0x66, 0xB8, 0x0F, 0x00, //                   mov ax, 0x000F
+    0x66, 0x05, 0x01, 0x00, //                   add ax, 1
+    0x66, 0x3D, 0x10, 0x00, //                   cmp ax, 0x0010
+    0x75, 0x15, //                               jne failure (0x2D)
+    0x66, 0xB9, 0x02, 0x00, //                   mov cx, 2
+    0x31, 0xD2, //                               xor edx, edx
+    0x66, 0xF7, 0xF1, //                         div cx → AX=8
+    0x66, 0x3D, 0x08, 0x00, //                   cmp ax, 8
+    0x75, 0x06, //                               jne failure
+    0xB8, 0x64, 0x4D, 0x00, 0x00, //             mov eax, 0x4D64 (success)
+    0xC3, //                                     ret
+    0xB8, 0x00, 0x00, 0x00, 0x00, // failure: mov eax, 0
+    0xC3, //                                     ret
+];
+
+/// Build the M61-D 16-bit operand-size guest.
+pub fn synthetic_operand16_guest() -> Vec<u8> {
+    let mut bytes = synthetic_pe_calling("xmem.dll", "XMemAlloc");
+    bytes[0x400..0x400 + SYNTHETIC_OPERAND16_CODE.len()].copy_from_slice(SYNTHETIC_OPERAND16_CODE);
+    bytes
+}
+
 pub fn synthetic_pe_calling(module: &str, symbol: &str) -> Vec<u8> {
     assert!(
         module.len() <= 15,
