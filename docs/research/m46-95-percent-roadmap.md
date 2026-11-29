@@ -69,8 +69,8 @@ künstliche Coverage, die die Leitlinie untersagt.
 |---|---|---|---|---|---|---|---|
 | `XMemGetWin32HeapStatistics` | `xmem.dll` | A ABI / A struct / D host | Partial (M46) | Hoch | Echtes Xbox-Win32-Heap-Objekt mit Commit-Größen (kein xHoly-GuestHeap) | M48 (nur bei neuer Evidenz) | 0 bis Erfolgspfad belegt ist |
 | `XMemGetWin32HeapName` | `xmem.dll` | A ABI / D host | Partial (M46) | Hoch | Heap-Handle-Modell + `GetLastError`-Semantik | M48 | 0 |
-| `XMemMakeTag` | `xmem.dll` | A ABI / D packing | Unknown | Mittel | Öffentliche Zeichen→Bit-Abbildung | M47 Forschung | 0 ohne Spezifikation |
-| `XMemVirtualQuery` | `xmem.dll` | A ABI / D struct | Unknown | Hoch | `XMEM_BASIC_INFORMATION` öffentlich + MMU | M48 | 0 |
+| `XMemMakeTag` | `xmem.dll` | A ABI / **C packing** (M47: nur Third-Party-RE, "never a release") | Unknown (M47 bestätigt) | Mittel | Offizielle Zeichen→Bit-Abbildung (Klasse A/B); Drittanbieter reicht nicht | M48 Forschung, blockiert | 0 ohne Spezifikation |
+| `XMemVirtualQuery` | `xmem.dll` | A ABI / D struct (M47: NDA-Struktur direkt verifiziert) | Unknown (M47 bestätigt) | Hoch | `XMEM_BASIC_INFORMATION` öffentlich + MMU | M48, blockiert | 0 |
 | `XMemGetWorkingSetStatistics` | `xmem.dll` | A ABI / D struct | Unknown | Hoch | `XMEM_WORKING_SET_STATISTICS` + numerische Flags | M48 | 0 |
 | `XMemAlloc` / `XMemFree` Upgrade | `xmem.dll` | B/D | Partial | Mittel | `XALLOC_ATTRIBUTES` öffentlich | M48 | +2.5 nur bei vollständiger Evidenz |
 | Physische Seiten-APIs | `xmem.dll` | A ABI / D MMU | Unknown | Hoch | Guest-MMU, PFNs, Reservierungen | M48+ | 0 |
@@ -88,6 +88,13 @@ künstliche Coverage, die die Leitlinie untersagt.
 3. Keine Registry-Änderung ohne vollständige Evidenz; keine Gewichtsumschichtung
    ohne echte Implementierung.
 4. Metrik bei 85.0 % / 62.2 % belassen, bis ein echter Kandidat present ist.
+
+**M47-Ergebnis (abgeschlossen):** Alle vier Punkte wurden ausgeführt. Das
+`XMemMakeTag`-Packing ist nur über Third-Party-Reverse-Engineering belegt
+(`evidence-model.md` §4: Klasse C, „never a release"); `XMEM_BASIC_INFORMATION`
+ist NDA-gesperrt (direkt verifiziert). Beide APIs bleiben Unknown, die vier
+Partials bleiben Partial, die Metrik bleibt 85.0 % / 62.2 %. Siehe
+`docs/milestone-47.md` und `docs/research/m47-memory-evidence-matrix.md`.
 
 ## 5. Bedingter Pfad zu 90 % / 95 %
 

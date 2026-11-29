@@ -25,10 +25,12 @@
 ### XMem
 Public callback signatures (`XMEMALLOC_ROUTINE` / `XMEMFREE_ROUTINE`) are
 documented for Xbox One/Series, and MIT `DirectXTex` shows the two-argument
-call shape. The **attribute layout is access-restricted** (`XALLOC_ATTRIBUTES`,
-`XALLOC_ALLOCATOR_IDS` are NDA). xHoly records attributes verbatim and never
-decodes them; alignment 16 and the 1 GiB cap are xHoly fallbacks, not Xbox
-behaviour. No upgrade possible without inventing semantics.
+call shape. The **`XALLOC_ATTRIBUTES` layout is access-restricted**.
+`XALLOC_ALLOCATOR_IDS` became publicly documented (M47 correction), but it
+only names one union member's value range and does not reveal the attribute
+bit positions. xHoly records attributes verbatim and never decodes them;
+alignment 16 and the 1 GiB cap are xHoly fallbacks, not Xbox behaviour. No
+upgrade possible without inventing semantics.
 
 ### GameInput
 `HRESULT GameInputCreate(IGameInput**)` is documented (class A) for the

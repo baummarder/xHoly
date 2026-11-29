@@ -11,16 +11,22 @@ Public Microsoft documentation was consulted. It is classified by target:
 | Source | Target | URL |
 |---|---|---|
 | XMEMALLOC_ROUTINE callback | Xbox One family + Xbox Series consoles | `https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/system/xmem/functions/xmemalloc_routine` |
-| XMEMFREE_ROUTINE callback | Xbox One family + Xbox Series consoles (page is NDA-marked for full text) | `https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/system/xmem/functions/xmemfree_routine` |
+| XMEMFREE_ROUTINE callback | Xbox One family + Xbox Series consoles (full signature public on docs.xbox.com since M46) | `https://docs.xbox.com/reference/system/xmem/functions/xmemfree_routine` |
 | XMemFreeDefault (docs.xbox.com) | Xbox One family + Xbox Series consoles | `https://docs.xbox.com/reference/system/xmem/functions/xmemfreedefault` |
 | XMEM_OPTIONS enum | Xbox One family + Xbox Series consoles | `https://docs.xbox.com/reference/system/xmem/enums/xmem_options` |
 | Working with the GDK Game OS memory manager | Xbox GDK conceptual (`/build/...`) | `https://docs.xbox.com/build/console-features/memory/system-memory-working` |
 | XALLOC_ATTRIBUTES struct | **NDA / access restricted** | `https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/system/xmem/structs/xalloc_attributes` |
-| XALLOC_ALLOCATOR_IDS enum | **NDA / access restricted** | `https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/system/xmem/enums/xalloc_allocator_ids` |
+| XALLOC_ALLOCATOR_IDS enum | **Public** on docs.xbox.com (numeric ID ranges 0–255; M47 correction) | `https://docs.xbox.com/reference/system/xmem/enums/xalloc_allocator_ids` |
 
 A Windows GDK page is **not** automatically proof of an Xbox DLL export's
 behaviour. The XMEMALLOC_ROUTINE page explicitly lists console platforms, so
 it is usable as console evidence for the *callback shape* only.
+
+**M47 correction:** `XALLOC_ALLOCATOR_IDS` is now publicly documented with its
+full numeric range, but the public page states the values are used by the
+*AllocatorId* member of `XALLOC_ATTRIBUTES` — whose union layout remains
+NDA-gated. Knowing one member's value range does **not** reveal the bit
+positions of the attribute word; no decoding was added.
 
 ## 2. XMemAlloc
 
@@ -98,10 +104,17 @@ are documented in reference pages that are NDA/authorization-gated.
 
 ## 7. Query / tools functions
 
-`XMemGetWorkingSetStatistics` has a documented role ("in-use footprint
-query") but no public signature or structure layout.
-`XMemTransferMemory` and `XMemIsToolsMemAvailable` have no public interface
-documentation at all. All three remain **Unknown** (class D for ABI).
+`XMemGetWorkingSetStatistics` has a public signature and public flag names,
+but its result structure and the numeric flag encodings remain NDA-gated;
+it stays **Unknown**. `XMemTransferMemory` has no public interface at all.
+`XMemIsToolsMemAvailable` is publicly documented and **Implemented** (M44).
+
+**M47:** `XMemMakeTag` has a public class-A signature, allowed character set
+and "upper 24 bits" return statement, but the character→bit packing is only
+published by third-party reverse-engineering projects. Per
+`evidence-model.md` §4 that is class C and "never a release", so the API
+stays unregistered. `XMemVirtualQuery`'s `XMEM_BASIC_INFORMATION` is
+NDA-gated; Windows `MEMORY_BASIC_INFORMATION` must not be substituted.
 
 ## 8. Configuration surface (documented, not implemented)
 
