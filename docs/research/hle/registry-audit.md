@@ -6,6 +6,8 @@
 
 **M53 re-verification:** the M52 tally is confirmed exactly — 24 entries, 2 Implemented / 7 Partial / 2 Unsupported / 13 Unknown. The 13 Unknown entries are distributed XAM 2, XMem 6, XG 2, D3D12-XS 3, matching the expected distribution. M53 investigates exactly these 13; no runtime source was changed.
 
+**M64 update (2026-11-30):** one new class-A entry was added from a public official console page: `xmem.dll!XMemCreateWin32Heap` (`HANDLE(ULONGLONG, PVOID)`, documented NULL failure). It is `PartiallyImplemented` with `AbiKnowledge::Verified`. Current registry: **25 entries — 2 Implemented / 8 Partial / 2 Unsupported / 13 Unknown**. Progress values are unchanged. See [`xmem/xmem-create-win32-heap.md`](xmem/xmem-create-win32-heap.md).
+
 ## 1. Registry tally
 
 At M51 (research baseline): 2 Implemented / 4 Partial / 2 Unsupported / 16 Unknown.

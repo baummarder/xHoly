@@ -79,8 +79,11 @@ All conditions must hold:
 | `GameInputCreate` factory | A (factory), C/D (vtable/layout) | No |
 | `d3d12_xs.dll` exports | C (PC analog) / D (Xbox) | No |
 
-No API in the current registry satisfies the full release gate. Therefore
-M38 changed **no** registry state.
+No API in the current registry satisfies the full release gate for a
+*complete* implementation. Therefore M38 changed **no** registry state.
+M64 added one class-A **failure-path-only** entry (`XMemCreateWin32Heap`)
+under the same rule used in M52: only the explicitly documented NULL
+result is guest-visible, with no success claim and no progress credit.
 
 ## 7. Maintenance rule
 

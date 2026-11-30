@@ -157,3 +157,23 @@ All 13 remaining `Unknown` entries were re-investigated with fresh public-source
 - GameInput documentation now names runtime files and versions but **no PE import name/ordinal**; from v3 `GameInputCreate` is inline, which strengthens the M52 gate failure.
 
 **Conclusion:** no registry state, runtime code or progress value changed. The M52 failure-path precedent does **not** extend to any of the 13. M54 is recommended as an infrastructure/evidence milestone; see [`M54-IMPLEMENTATION-ROADMAP.md`](M54-IMPLEMENTATION-ROADMAP.md).
+## 11. M64 - verified Win32 heap creation failure path
+
+A fresh public-source sweep of the Xbox GDK XMem function pages found an
+additional exact console API with complete class-A documentation:
+[`XMemCreateWin32Heap`](xmem/xmem-create-win32-heap.md). The official page
+publishes the signature `HANDLE(ULONGLONG, PVOID)`, the flag roles, the
+platform line (Xbox One family + Series) and an explicit `NULL` failure
+result. xHoly has no Xbox title/tools partition and no Win32 heap manager,
+so `NULL` is the truthful guest-visible outcome; no flags are decoded, no
+base address is read, no handle is fabricated and no error callback is
+invented.
+
+Registry after M64: 7 modules / **25 entries** — 2 Implemented,
+**8 PartiallyImplemented**, 2 Unsupported, 13 Unknown. The 13 Unknown
+entries remain blocked: M56 still forbids class-B-only contracts, and
+`XMemVirtualAlloc` / `XMemAllocatePhysicalPages` remain the first
+candidates only if an explicit ADR changes that policy. `XMemSetWin32HeapTrackingHooks`
+is class A but would be inert without a Win32 heap manager and was
+deliberately not registered. HLE 85.0 % and overall 62.2 % are unchanged;
+failure-path shims earn no progress credit.

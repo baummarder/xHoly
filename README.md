@@ -94,7 +94,7 @@ Statuses describe code that exists and is tested — not roadmap promises.
 | Guest allocation | Partially implemented | Bump allocator; raw XMem attributes recorded, never decoded |
 | Guest stack | Implemented | Configurable bounds, push/pop overflow and underflow faults |
 | Microsoft x64 ABI | Implemented | RCX/RDX/R8/R9, stack arguments, shadow-space checks in strict mode, RAX return |
-| Xbox HLE registry | Implemented | 7 modules, 24 evidence-bearing entries |
+| Xbox HLE registry | Implemented | 7 modules, 25 evidence-bearing entries |
 | HLE resolver / dispatcher | Implemented | One runtime, typed faults, bounded failure log and dispatch trace |
 | Guest COM | Experimental | xHoly-owned IIDs, objects and vtable slots; no Xbox COM ABI claimed |
 | Synthetic guest execution | Implemented | Three-call lifecycle program with defined success/failure exits |
@@ -190,7 +190,7 @@ The Xbox compatibility registry currently contains **7 modules and 24 function e
 | State | Count | Meaning |
 |---|---:|---|
 | Implemented | 2 | full documented behaviour under xHoly's platform model |
-| PartiallyImplemented | 7 | documented, truthful failure paths only |
+| PartiallyImplemented | 8 | documented, truthful failure paths only |
 | Unsupported | 2 | known name, no implementable interface |
 | Unknown | 13 | evidence gate not passed |
 
@@ -348,9 +348,9 @@ Bug reports should include the exact command, fixture or PE file, and an exporte
 | Metric | Verified value |
 |---|---:|
 | Xbox HLE modules | 7 |
-| API entries | 24 |
+| API entries | 25 |
 | Implemented | 2 |
-| PartiallyImplemented | 7 |
+| PartiallyImplemented | 8 |
 | Unsupported | 2 |
 | Unknown | 13 |
 | Registered foundation implementations | 9 |

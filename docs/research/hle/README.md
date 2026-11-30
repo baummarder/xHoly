@@ -27,6 +27,9 @@ This directory contains the complete M51 investigation of every Xbox HLE registr
 - [XMemTransferMemory](xmem/xmem-transfer-memory.md)
 - [XMemGetWorkingSetStatistics](xmem/xmem-get-working-set-statistics.md)
 
+### M64 addition — class-A failure path
+- [XMemCreateWin32Heap](xmem/xmem-create-win32-heap.md) (implemented: documented NULL failure)
+
 ### `xg_xs.dll`
 - [XGCreateTextureComputer](xg_xs/xg-create-texture-computer.md)
 - [XGSuggestSwizzleMode](xg_xs/xg-suggest-swizzle-mode.md)

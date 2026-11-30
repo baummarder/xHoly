@@ -49,6 +49,8 @@
 | [xalloc_allocator_ids](https://docs.xbox.com/reference/system/xmem/enums/xalloc_allocator_ids.md) | enum | public IDs 0–255; one union member | Union layout |
 | [system-memory-working](https://docs.xbox.com/build/console-features/memory/system-memory-working.md) | conceptual | 64 KiB PFNs; `XMemFlags` added to VirtualAlloc | Numeric constants |
 | [xmemsetoption](https://docs.xbox.com/reference/system/xmem/functions/xmemsetoption.md) / [xmem_options](https://docs.xbox.com/reference/system/xmem/enums/xmem_options.md) | options | 7 public numeric values; default-heap option behaviour | Two documented options absent from public enum |
+| [xmemcreatewin32heap](https://docs.xbox.com/reference/system/xmem/functions/xmemcreatewin32heap.md) | `XMemCreateWin32Heap` | **M64, class A:** `HANDLE(ULONGLONG, PVOID)`, symbolic flag roles, explicit NULL failure, Xbox One family + Series | Success path needs Xbox partitions/Win32 heap manager; only failure path implemented |
+| [xmemsetwin32heaptrackinghooks](https://docs.xbox.com/reference/system/xmem/functions/xmemsetwin32heaptrackinghooks.md) | `XMemSetWin32HeapTrackingHooks` | **M64, class A:** `VOID` with three callback pointers; set/clear semantics | Deliberately not registered: no Win32 heap manager exists to invoke callbacks, so a shim would be inert |
 
 ## 4. XG / D3D12-XS (class B identity, D ABI)
 
