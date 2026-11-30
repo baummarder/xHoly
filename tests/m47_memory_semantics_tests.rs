@@ -202,7 +202,7 @@ fn resolver_priorities_and_vm_xbox_separation_are_preserved() {
         ImplementationState::Unsupported
     );
     assert_eq!(registry.modules.len(), 7);
-    assert_eq!(registry.functions.len(), 24);
+    assert_eq!(registry.functions.len(), 25);
 
     let vm = HleRegistry::with_xh_vm_entries();
     assert_eq!(vm.modules.len(), 5);

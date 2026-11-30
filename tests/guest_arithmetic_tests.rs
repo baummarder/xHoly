@@ -184,5 +184,5 @@ fn earlier_milestones_remain_intact() {
     assert_eq!(boot.rax, 0x4D33);
     let registry = xholy::core::hle::HleRegistry::with_known_entries();
     assert_eq!(registry.modules.len(), 7);
-    assert_eq!(registry.functions.len(), 24);
+    assert_eq!(registry.functions.len(), 25);
 }

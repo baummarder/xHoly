@@ -21,7 +21,7 @@ fn xbox_runtime() -> HleRuntime {
 fn registry_inventory_matches_the_documented_audit() {
     let registry = HleRegistry::with_known_entries();
     assert_eq!(registry.modules.len(), 7);
-    assert_eq!(registry.functions.len(), 24);
+    assert_eq!(registry.functions.len(), 25);
 
     let mut implemented = 0;
     let mut partial = 0;
@@ -44,7 +44,7 @@ fn registry_inventory_matches_the_documented_audit() {
     // M44/M45: two argument-free queries are fully implemented. M46 adds
     // two publicly documented failure-path Win32 heap queries as partial.
     assert_eq!(implemented, 2);
-    assert_eq!(partial, 7);
+    assert_eq!(partial, 8);
     assert_eq!(unsupported, 2);
     assert_eq!(unknown, 13);
 
@@ -61,13 +61,13 @@ fn registry_inventory_matches_the_documented_audit() {
     }
 }
 
-/// All 24 entries are dispatched centrally; no entry returns a fake value.
+/// All 25 entries are dispatched centrally; no entry returns a fake value.
 #[test]
 fn every_xbox_entry_dispatches_through_the_single_runtime() {
     let registry = HleRegistry::with_known_entries();
     let mut runtime = xbox_runtime();
     let functions = registry.functions.clone();
-    assert_eq!(functions.len(), 24);
+    assert_eq!(functions.len(), 25);
 
     let no_args: [HleValue; 0] = [];
     let two_args = [HleValue::Unsigned(64), HleValue::Unsigned(0)];
@@ -126,7 +126,7 @@ fn every_xbox_entry_dispatches_through_the_single_runtime() {
     let stats = runtime.stats();
     assert_eq!(
         stats.completed + stats.unsupported + stats.unknown + stats.failed,
-        24
+        25
     );
     assert!(runtime.dispatch_trace().len() <= 128);
 }

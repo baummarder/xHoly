@@ -179,7 +179,7 @@ fn guest_calls_title_heap_query_through_iat_and_sees_null() {
 fn registry_tally_reflects_two_implemented_xbox_apis() {
     let registry = HleRegistry::with_known_entries();
     assert_eq!(registry.modules.len(), 7);
-    assert_eq!(registry.functions.len(), 24);
+    assert_eq!(registry.functions.len(), 25);
     let mut count = (0, 0, 0, 0);
     for function in &registry.functions {
         match function.state {
@@ -191,7 +191,7 @@ fn registry_tally_reflects_two_implemented_xbox_apis() {
     }
     assert_eq!(
         count,
-        (2, 7, 2, 13),
+        (2, 8, 2, 13),
         "M52 adds three physical-page failure paths"
     );
     // Everything else stays honest: GameInput / D3D12-XS unchanged.

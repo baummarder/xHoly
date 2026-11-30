@@ -327,7 +327,7 @@ fn xholy_vm_services_are_still_not_xbox_apis() {
 fn registry_tally_and_m33_m45_regressions_hold() {
     let registry = HleRegistry::with_known_entries();
     assert_eq!(registry.modules.len(), 7);
-    assert_eq!(registry.functions.len(), 24);
+    assert_eq!(registry.functions.len(), 25);
     let mut count = (0, 0, 0, 0);
     for function in &registry.functions {
         match function.state {
@@ -339,7 +339,7 @@ fn registry_tally_and_m33_m45_regressions_hold() {
     }
     assert_eq!(
         count,
-        (2, 7, 2, 13),
+        (2, 8, 2, 13),
         "M52 adds three physical-page failure paths"
     );
 

@@ -230,7 +230,7 @@ fn kernel_and_system_hle_foundations_are_deterministic() {
 fn registry_status_is_honest() {
     let xbox = HleRegistry::with_known_entries();
     assert_eq!(xbox.modules.len(), 7);
-    assert_eq!(xbox.functions.len(), 24);
+    assert_eq!(xbox.functions.len(), 25);
     assert_eq!(
         xbox.function_state("xmem.dll", "XMemAlloc"),
         ImplementationState::PartiallyImplemented
@@ -255,7 +255,7 @@ fn registry_status_is_honest() {
         );
     }
     let all = HleRegistry::with_all_entries();
-    assert_eq!(all.functions.len(), 24 + vm.functions.len());
+    assert_eq!(all.functions.len(), 25 + vm.functions.len());
 }
 
 /// Bounded failure log: guest input cannot grow host memory without limit.

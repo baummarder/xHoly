@@ -97,7 +97,7 @@ fn trace_round_trip_still_works() {
 fn earlier_milestones_remain_intact() {
     let xbox = xholy::core::hle::HleRegistry::with_known_entries();
     assert_eq!(xbox.modules.len(), 7);
-    assert_eq!(xbox.functions.len(), 24);
+    assert_eq!(xbox.functions.len(), 25);
     let mut count = (0, 0, 0, 0);
     for f in &xbox.functions {
         match f.state {
@@ -109,7 +109,7 @@ fn earlier_milestones_remain_intact() {
     }
     assert_eq!(
         count,
-        (2, 7, 2, 13),
+        (2, 8, 2, 13),
         "M52 adds three physical-page failure paths"
     );
 }

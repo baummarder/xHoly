@@ -11,7 +11,7 @@ use xholy::core::hle::{HleRegistry, ImplementationState};
 fn documented_signatures_do_not_upgrade_registry_states() {
     let registry = HleRegistry::with_known_entries();
     assert_eq!(registry.modules.len(), 7);
-    assert_eq!(registry.functions.len(), 24);
+    assert_eq!(registry.functions.len(), 25);
     // GameInputCreate's factory is publicly documented (class A), but the
     // vtable/layout gap keeps the Xbox API unsupported.
     assert_eq!(
@@ -38,7 +38,7 @@ fn documented_signatures_do_not_upgrade_registry_states() {
     });
     assert_eq!(
         counts,
-        (2, 7, 2, 13),
+        (2, 8, 2, 13),
         "M52 adds three physical-page failure paths"
     );
 }

@@ -266,6 +266,13 @@ impl HleRegistry {
                 evidence: "docs.xbox.com/reference/system/xmem/functions/xmemgetwin32heapname: public BOOL(HANDLE, PSTR, SIZE_T, PSIZE_T), Xbox One + Series; xHoly has no Xbox Win32 heap objects so FALSE is truthful, but names and GetLastError extended errors are not implemented".into(),
             abi: AbiKnowledge::Verified,
             },
+            FunctionMeta {
+                module: "xmem.dll".into(),
+                name: "XMemCreateWin32Heap".into(),
+                state: ImplementationState::PartiallyImplemented,
+                evidence: "docs.xbox.com/reference/system/xmem/functions/xmemcreatewin32heap: public HANDLE XMemCreateWin32Heap(ULONGLONG HeapFlags, PVOID baseAddress), NULL on failure, Xbox One family + Series; xHoly has no Xbox title/tools partition and no Win32 heap manager, so NULL is truthful; flags are not decoded and no heap handle is fabricated".into(),
+            abi: AbiKnowledge::Verified,
+            },
             // --- xg_xs.dll ------------------------------------------------
             FunctionMeta {
                 module: "xg_xs.dll".into(),

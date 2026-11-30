@@ -321,6 +321,15 @@ impl HleRuntime {
         runtime
             .register(
                 "xmem.dll",
+                "XMemCreateWin32Heap",
+                xmem_create_win32_heap,
+                XMEM_CREATE_WIN32_HEAP_EVIDENCE,
+                2,
+            )
+            .expect("XMemCreateWin32Heap must be a registered partial entry");
+        runtime
+            .register(
+                "xmem.dll",
                 "XMemFreePhysicalPages",
                 xmem_free_physical_pages,
                 XMEM_FREE_PHYSICAL_EVIDENCE,
@@ -398,6 +407,15 @@ impl HleRuntime {
                 4,
             )
             .expect("XMemGetWin32HeapName registry entry");
+        runtime
+            .register(
+                "xmem.dll",
+                "XMemCreateWin32Heap",
+                xmem_create_win32_heap,
+                XMEM_CREATE_WIN32_HEAP_EVIDENCE,
+                2,
+            )
+            .expect("XMemCreateWin32Heap registry entry");
         runtime
             .register(
                 "xmem.dll",
@@ -892,6 +910,29 @@ fn xmem_get_win32_heap_name(
     }
 }
 
+/// `HANDLE XMemCreateWin32Heap(ULONGLONG HeapFlags, PVOID baseAddress)`.
+///
+/// Public class-A console documentation
+/// (docs.xbox.com/reference/system/xmem/functions/xmemcreatewin32heap)
+/// publishes the exact signature, the flag meanings and an explicit
+/// failure result: `NULL` when the heap cannot be created. xHoly has no
+/// Xbox title/tools partition, no committed guest pages with Xbox heap
+/// semantics, and no Win32 heap manager, so a heap handle cannot be
+/// created truthfully. The shim returns the documented `NULL` without
+/// decoding flags, reading the base address, writing guest memory or
+/// inventing extended error information. Registry state remains
+/// PartiallyImplemented because only the failure path is implemented.
+const XMEM_CREATE_WIN32_HEAP_EVIDENCE: &str = "docs.xbox.com/reference/system/xmem/functions/xmemcreatewin32heap (public, Xbox One family + Series; HANDLE(ULONGLONG, PVOID), NULL on failure; xHoly has no Xbox Win32 heap manager, so NULL is truthful; flags undecoded)";
+
+fn xmem_create_win32_heap(_ctx: &mut HleContext, args: &[HleValue]) -> Result<HleValue, HleFault> {
+    match args {
+        [HleValue::Unsigned(_flags), HleValue::Unsigned(_base_address)] => Ok(HleValue::Null),
+        _ => Err(HleFault::InvalidArgument(
+            "XMemCreateWin32Heap(heapFlags, baseAddress)",
+        )),
+    }
+}
+
 // --- M52: documented physical-page failure paths -----------------------
 //
 // xHoly has no Xbox physical-page allocator, PFN array or graphics MMU. The
@@ -1246,6 +1287,7 @@ mod tests {
             implemented,
             vec![
                 ("xmem.dll".to_string(), "xmemalloc".to_string()),
+                ("xmem.dll".to_string(), "xmemcreatewin32heap".to_string()),
                 ("xmem.dll".to_string(), "xmemfree".to_string()),
                 ("xmem.dll".to_string(), "xmemfreephysicalpages".to_string()),
                 ("xmem.dll".to_string(), "xmemgettitleheap".to_string()),
@@ -1470,5 +1512,36 @@ mod tests {
             &[HleValue::Unsigned(8), HleValue::Unsigned(0)],
         );
         assert_eq!(result.status, DispatchStatus::Completed);
+    }
+
+    #[test]
+    fn create_win32_heap_returns_the_documented_failure_without_side_effects() {
+        let mut rt = HleRuntime::with_foundation();
+        let result = rt.dispatch(
+            "xmem.dll",
+            "XMemCreateWin32Heap",
+            &[HleValue::Unsigned(1), HleValue::Unsigned(0x1234)],
+        );
+        assert_eq!(result.status, DispatchStatus::Completed);
+        assert_eq!(result.value, Some(HleValue::Null));
+        assert!(result.detail.contains("docs.xbox.com"));
+        assert_eq!(
+            rt.implementation_arity("xmem.dll", "XMemCreateWin32Heap"),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn create_win32_heap_refuses_wrong_arity() {
+        let mut rt = HleRuntime::with_foundation();
+        let result = rt.dispatch("xmem.dll", "XMemCreateWin32Heap", &[]);
+        assert_eq!(result.status, DispatchStatus::Failed);
+        assert_eq!(result.value, None);
+        assert_eq!(
+            result.failure,
+            Some(DispatchFailure::Fault(HleFault::InvalidArgument(
+                "XMemCreateWin32Heap(heapFlags, baseAddress)"
+            )))
+        );
     }
 }
