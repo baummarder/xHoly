@@ -13,7 +13,8 @@
 use crate::core::cpu::x64::{reg, X64Cpu};
 use crate::core::hle::runtime::{DispatchStatus, HleRuntime, HleValue, MAX_HLE_ARGS};
 use crate::core::hle::xmem::{XMEM_HEAP_BASE, XMEM_HEAP_SIZE};
-use crate::core::memory::{regions, GuestMemory};
+use crate::core::memory::{regions, GuestAccess, GuestMemory, GuestMemoryFault, GuestMemoryMap};
+use crate::core::native::CodePageState;
 use std::ffi::c_void;
 
 /// Explicit backend selection. The interpreter remains the default.
@@ -44,6 +45,9 @@ pub struct TestProgram {
     pub addend: u32,
     pub value: u8,
     pub result: u32,
+    /// When true, the program metadata is malformed and must be rejected
+    /// before any executable memory is allocated.
+    pub invalid_metadata: bool,
 }
 
 impl TestProgram {
@@ -54,6 +58,7 @@ impl TestProgram {
             addend,
             value: 0,
             result: 0,
+            invalid_metadata: false,
         }
     }
 
@@ -64,6 +69,7 @@ impl TestProgram {
             addend,
             value: 0,
             result: 0,
+            invalid_metadata: false,
         }
     }
 
@@ -74,6 +80,7 @@ impl TestProgram {
             addend: 0,
             value,
             result,
+            invalid_metadata: false,
         }
     }
 
@@ -85,6 +92,7 @@ impl TestProgram {
             addend: 0,
             value: 0,
             result: 0,
+            invalid_metadata: false,
         }
     }
 
@@ -123,6 +131,9 @@ impl TestProgram {
     /// Native bytes use the host C ABI's first integer argument register
     /// for the pointer form and `RET` to return RAX to the harness.
     pub fn native_bytes(&self) -> Vec<u8> {
+        if self.invalid_metadata {
+            return Vec::new();
+        }
         match self.kind {
             TestProgramKind::AddImmediate => {
                 let mut b = vec![0xB8];
@@ -183,6 +194,14 @@ pub enum ExecutionError {
     InvalidGuestAddress(u64),
     /// The HLE dispatch did not produce a trace record.
     HleDispatchNotRecorded,
+    /// A guest memory policy violation, converted from `GuestMemoryFault`.
+    GuestMemory(GuestMemoryFault),
+}
+
+impl From<GuestMemoryFault> for ExecutionError {
+    fn from(fault: GuestMemoryFault) -> Self {
+        ExecutionError::GuestMemory(fault)
+    }
 }
 
 /// Structured result of a native-to-HLE boundary call.
@@ -291,7 +310,7 @@ impl GuestMemory for TestMemory {
 struct NativeCodePage {
     ptr: *mut u8,
     len: usize,
-    executable: bool,
+    state: CodePageState,
 }
 
 impl NativeCodePage {
@@ -355,7 +374,7 @@ impl NativeCodePage {
         let mut page = Self {
             ptr,
             len,
-            executable: false,
+            state: CodePageState::Writable,
         };
         unsafe {
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), page.ptr, len);
@@ -400,8 +419,13 @@ impl NativeCodePage {
                 "could not make page executable".into(),
             ));
         }
-        self.executable = true;
+        self.state = CodePageState::Executable;
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn state(&self) -> CodePageState {
+        self.state
     }
 
     unsafe fn call(&self, arg: *mut u8) -> u64 {
@@ -428,7 +452,6 @@ impl Drop for NativeCodePage {
             }
             let _ = munmap(self.ptr as *mut c_void, self.len);
         }
-        self.executable = false;
     }
 }
 
@@ -451,10 +474,15 @@ impl ExecutionBackend for NativeBackend {
         program: &TestProgram,
         buffer: &mut [u8],
     ) -> Result<ExecutionResult, ExecutionError> {
-        if !self.supports(program) {
+        if !self.supports(program) || program.invalid_metadata {
             return Err(ExecutionError::InvalidProgram);
         }
-        let page = NativeCodePage::new(&program.native_bytes())?;
+        // Validate metadata and bytes before allocating executable memory.
+        let bytes = program.native_bytes();
+        if bytes.is_empty() || bytes.len() > 4096 {
+            return Err(ExecutionError::InvalidProgram);
+        }
+        let page = NativeCodePage::new(&bytes)?;
         let rax = unsafe { page.call(buffer.as_mut_ptr()) };
         let memory = if program.uses_memory() {
             Some(buffer[..1].to_vec())
@@ -549,6 +577,17 @@ pub fn native_hle_call(
             }
         }
     }
+    dispatch_checked(runtime, module, symbol, args)
+}
+
+/// Shared single-dispatch core. Both boundary variants call this; neither
+/// creates a second dispatcher.
+fn dispatch_checked(
+    runtime: &mut HleRuntime,
+    module: &str,
+    symbol: &str,
+    args: &[HleValue],
+) -> Result<NativeHleResult, ExecutionError> {
     let before = runtime.dispatch_trace().len();
     let result = runtime.dispatch(module, symbol, args);
     if runtime.dispatch_trace().len() != before + 1 {
@@ -560,9 +599,51 @@ pub fn native_hle_call(
     })
 }
 
+/// Map-aware variant of the native-to-HLE boundary. Guest pointer
+/// arguments are checked against explicit permissions before dispatch.
+/// Small immediates are passed through unchanged.
+pub fn native_hle_call_with_map(
+    runtime: &mut HleRuntime,
+    map: &GuestMemoryMap,
+    module: &str,
+    symbol: &str,
+    args: &[HleValue],
+) -> Result<NativeHleResult, ExecutionError> {
+    if module.is_empty() {
+        return Err(ExecutionError::InvalidHleTarget("empty module"));
+    }
+    if symbol.is_empty() {
+        return Err(ExecutionError::InvalidHleTarget("empty symbol"));
+    }
+    if args.len() > MAX_HLE_ARGS {
+        return Err(ExecutionError::InvalidHleArguments);
+    }
+    for arg in args {
+        let address = match *arg {
+            HleValue::Unsigned(v) => Some(v),
+            HleValue::Signed(v) => Some(v as u64),
+            HleValue::Boolean(_) | HleValue::Null => None,
+        };
+        if let Some(address) = address {
+            if address > u16::MAX as u64 {
+                map.check(address, 8, GuestAccess::Read)?;
+            }
+        }
+    }
+    dispatch_checked(runtime, module, symbol, args)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_code_page_is_sealed_before_it_can_be_called() {
+        let bytes = [0xB8, 0x2A, 0, 0, 0, 0xC3]; // mov eax,42 ; ret
+        let page = NativeCodePage::new(&bytes).expect("RW->RX page allocated");
+        assert_eq!(page.state(), CodePageState::Executable);
+        assert!(!bytes.is_empty());
+    }
 
     #[test]
     fn native_programs_are_selected_and_interpreter_is_the_default_fallback() {

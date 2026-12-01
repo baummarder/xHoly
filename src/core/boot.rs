@@ -111,7 +111,7 @@ pub fn boot_synthetic() -> BootOutcome {
         Err(e) => {
             return BootOutcome {
                 status: BootStatus::Error(e),
-                message: "RWX allocation failed".into(),
+                message: "native code page allocation failed".into(),
                 hle_result: None,
             }
         }
@@ -127,6 +127,13 @@ pub fn boot_synthetic() -> BootOutcome {
         return BootOutcome {
             status: BootStatus::Error("stub copy failed".into()),
             message: "HLE stub too large".into(),
+            hle_result: None,
+        };
+    }
+    if let Err(e) = exec.seal() {
+        return BootOutcome {
+            status: BootStatus::Error(e),
+            message: "W^X protection transition failed".into(),
             hle_result: None,
         };
     }

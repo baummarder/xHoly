@@ -14,6 +14,156 @@ pub const GUEST_MEMORY_SIZE: usize = 16 * 1024 * 1024 * 1024;
 /// Guest physical address type.
 pub type GuestAddr = u64;
 
+/// Operation requested on a guest memory region.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuestAccess {
+    Read,
+    Write,
+    Execute,
+    NoAccess,
+}
+
+/// One explicitly permissioned guest memory region `[start, end)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuestRegion {
+    pub start: GuestAddr,
+    pub end: GuestAddr,
+    pub access: GuestAccess,
+    pub name: &'static str,
+}
+
+/// Structured guest-memory faults. These describe guest policy violations,
+/// never host errors or host pointers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GuestMemoryFault {
+    /// `addr + len` overflowed.
+    Overflow { addr: GuestAddr, len: usize },
+    /// Address range is outside every declared region.
+    OutOfRange { addr: GuestAddr, len: usize },
+    /// Requested operation is not permitted on the containing region.
+    Permission {
+        addr: GuestAddr,
+        access: GuestAccess,
+        region: &'static str,
+    },
+    /// A new region overlaps an existing one.
+    Overlap {
+        start: GuestAddr,
+        end: GuestAddr,
+        existing: &'static str,
+    },
+    /// Region bounds are invalid.
+    InvalidBounds { start: GuestAddr, end: GuestAddr },
+    /// The requested permission change cannot be applied.
+    InvalidTransition { region: &'static str },
+}
+
+/// Explicit guest memory permission map.
+///
+/// This is a policy layer over the existing `GuestAddr` abstraction; it does
+/// not replace `Memory` or `GuestSpace` and never exposes host pointers.
+#[derive(Debug, Clone, Default)]
+pub struct GuestMemoryMap {
+    regions: Vec<GuestRegion>,
+    transitions: usize,
+}
+
+impl GuestMemoryMap {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Add a region. Overlaps and invalid bounds are rejected deterministically.
+    pub fn add_region(&mut self, region: GuestRegion) -> Result<(), GuestMemoryFault> {
+        if region.start >= region.end {
+            return Err(GuestMemoryFault::InvalidBounds {
+                start: region.start,
+                end: region.end,
+            });
+        }
+        if let Some(existing) = self
+            .regions
+            .iter()
+            .find(|r| region.start < r.end && r.start < region.end)
+        {
+            return Err(GuestMemoryFault::Overlap {
+                start: region.start,
+                end: region.end,
+                existing: existing.name,
+            });
+        }
+        self.regions.push(region);
+        self.regions.sort_by_key(|r| r.start);
+        Ok(())
+    }
+
+    /// Count of explicit permission transitions applied so far.
+    pub fn transitions(&self) -> usize {
+        self.transitions
+    }
+
+    /// Change permissions for an existing region. The old value is
+    /// observable through `region()`, making the change auditable.
+    pub fn set_access(
+        &mut self,
+        start: GuestAddr,
+        end: GuestAddr,
+        access: GuestAccess,
+    ) -> Result<(), GuestMemoryFault> {
+        let Some(region) = self
+            .regions
+            .iter_mut()
+            .find(|r| r.start == start && r.end == end)
+        else {
+            return Err(GuestMemoryFault::InvalidTransition { region: "unknown" });
+        };
+        if region.access == access {
+            return Err(GuestMemoryFault::InvalidTransition {
+                region: region.name,
+            });
+        }
+        region.access = access;
+        self.transitions += 1;
+        Ok(())
+    }
+
+    pub fn region(&self, addr: GuestAddr) -> Option<&GuestRegion> {
+        self.regions
+            .iter()
+            .find(|r| addr >= r.start && addr < r.end)
+    }
+
+    pub fn regions(&self) -> &[GuestRegion] {
+        &self.regions
+    }
+
+    /// Validate an access before it reaches any backing store.
+    pub fn check(
+        &self,
+        addr: GuestAddr,
+        len: usize,
+        requested: GuestAccess,
+    ) -> Result<(), GuestMemoryFault> {
+        let end = addr
+            .checked_add(len as u64)
+            .ok_or(GuestMemoryFault::Overflow { addr, len })?;
+        let region = self
+            .region(addr)
+            .ok_or(GuestMemoryFault::OutOfRange { addr, len })?;
+        if end > region.end {
+            return Err(GuestMemoryFault::OutOfRange { addr, len });
+        }
+        if region.access != requested {
+            return Err(GuestMemoryFault::Permission {
+                addr,
+                access: requested,
+                region: region.name,
+            });
+        }
+        Ok(())
+    }
+}
+
 /// Reserved regions within the guest address space.
 pub mod regions {
     /// Hypervisor / kernel reservation at the bottom of memory.

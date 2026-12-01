@@ -1,20 +1,33 @@
-//! Native x86-64 guest execution (Phase 25 foundation).
+//! Native x86-64 stub execution with a W^X lifecycle.
 //!
-//! Allocates a small executable buffer via the host OS (VirtualAlloc on
-//! Windows, mmap on Linux) so a *synthetic* guest stub can be called as a
-//! normal function pointer. This is not a full PE64 execution engine — it
-//! is the shortest honest path to "guest instructions really ran".
+//! A controlled buffer is allocated **writable and non-executable**,
+//! populated, validated, sealed to **read-execute**, called through the
+//! host C ABI, and released on drop. There is no RWX allocation and no
+//! silent fallback if the protection transition fails.
+//!
+//! This is a Phase-25 foundation for synthetic stubs only. It is not an
+//! Xbox PE executor and not a secure sandbox.
 
 use std::ffi::c_void;
 
-/// Page protection: read + write + execute.
+/// Current protection state of a native code page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodePageState {
+    /// Writable, never executable.
+    Writable,
+    /// Executable and readable, never writable.
+    Executable,
+}
+
+/// One host page managed under a strict Write-XOR-Execute lifecycle.
 pub struct ExecutableMemory {
     ptr: *mut u8,
     len: usize,
+    state: CodePageState,
 }
 
 impl ExecutableMemory {
-    /// Allocate `len` bytes of RWX memory.
+    /// Allocate `len` bytes as RW (never executable).
     pub fn new(len: usize) -> Result<Self, String> {
         if len == 0 {
             return Err("zero-length executable buffer".into());
@@ -23,7 +36,7 @@ impl ExecutableMemory {
         let ptr = unsafe {
             const MEM_COMMIT: u32 = 0x1000;
             const MEM_RESERVE: u32 = 0x2000;
-            const PAGE_EXECUTE_READWRITE: u32 = 0x40;
+            const PAGE_READWRITE: u32 = 0x04;
             extern "system" {
                 fn VirtualAlloc(
                     lp_address: *mut c_void,
@@ -36,14 +49,13 @@ impl ExecutableMemory {
                 std::ptr::null_mut(),
                 len,
                 MEM_COMMIT | MEM_RESERVE,
-                PAGE_EXECUTE_READWRITE,
+                PAGE_READWRITE,
             ) as *mut u8
         };
         #[cfg(target_os = "linux")]
         let ptr = unsafe {
             const PROT_READ: i32 = 1;
             const PROT_WRITE: i32 = 2;
-            const PROT_EXEC: i32 = 4;
             const MAP_PRIVATE: i32 = 2;
             const MAP_ANONYMOUS: i32 = 0x20;
             extern "C" {
@@ -59,7 +71,7 @@ impl ExecutableMemory {
             mmap(
                 std::ptr::null_mut(),
                 len,
-                PROT_READ | PROT_WRITE | PROT_EXEC,
+                PROT_READ | PROT_WRITE,
                 MAP_PRIVATE | MAP_ANONYMOUS,
                 -1,
                 0,
@@ -69,14 +81,25 @@ impl ExecutableMemory {
         let ptr = std::ptr::null_mut();
 
         if ptr.is_null() {
-            return Err("could not allocate executable memory".into());
+            return Err("could not allocate native code page".into());
         }
-        Ok(Self { ptr, len })
+        Ok(Self {
+            ptr,
+            len,
+            state: CodePageState::Writable,
+        })
     }
 
-    /// Copy guest bytes into the executable buffer.
+    pub fn state(&self) -> CodePageState {
+        self.state
+    }
+
+    /// Copy bytes into the buffer. Only permitted before sealing.
     pub fn write(&mut self, bytes: &[u8]) -> Result<(), String> {
-        if bytes.len() > self.len {
+        if self.state != CodePageState::Writable {
+            return Err("cannot write to a sealed code page".into());
+        }
+        if bytes.is_empty() || bytes.len() > self.len {
             return Err("guest stub exceeds executable buffer".into());
         }
         unsafe {
@@ -85,11 +108,59 @@ impl ExecutableMemory {
         Ok(())
     }
 
+    /// Transition RW -> RX. A failed transition leaves the page writable
+    /// and is reported to the caller; the page is still freed on drop.
+    pub fn seal(&mut self) -> Result<(), String> {
+        if self.state == CodePageState::Executable {
+            return Ok(());
+        }
+        #[cfg(target_os = "windows")]
+        let ok = unsafe {
+            const PAGE_EXECUTE_READ: u32 = 0x20;
+            extern "system" {
+                fn VirtualProtect(
+                    addr: *mut c_void,
+                    size: usize,
+                    new_protect: u32,
+                    old_protect: *mut u32,
+                ) -> i32;
+            }
+            let mut old = 0u32;
+            VirtualProtect(
+                self.ptr as *mut c_void,
+                self.len,
+                PAGE_EXECUTE_READ,
+                &mut old,
+            ) != 0
+        };
+        #[cfg(target_os = "linux")]
+        let ok = unsafe {
+            const PROT_READ: i32 = 1;
+            const PROT_EXEC: i32 = 4;
+            extern "C" {
+                fn mprotect(addr: *mut c_void, len: usize, prot: i32) -> i32;
+            }
+            mprotect(self.ptr as *mut c_void, self.len, PROT_READ | PROT_EXEC) == 0
+        };
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        let ok = false;
+        if !ok {
+            return Err("could not make code page executable".into());
+        }
+        self.state = CodePageState::Executable;
+        Ok(())
+    }
+
     /// Call the first byte as `extern "C" fn() -> u64`.
     ///
     /// # Safety
-    /// The buffer must contain valid x86-64 machine code for the host ABI.
+    /// The sealed buffer must contain valid host x86-64 machine code.
     pub unsafe fn call(&self) -> u64 {
+        assert_eq!(
+            self.state,
+            CodePageState::Executable,
+            "calling a non-executable page is a programming error"
+        );
         let function: extern "C" fn() -> u64 = std::mem::transmute(self.ptr);
         function()
     }
@@ -97,8 +168,13 @@ impl ExecutableMemory {
     /// Call the stub with one HLE callback pointer (host x86-64 ABI).
     ///
     /// # Safety
-    /// The buffer must contain code that calls the first-argument register.
+    /// The sealed buffer must contain code that calls the first-argument register.
     pub unsafe fn call_with(&self, callback: extern "C" fn() -> u64) -> u64 {
+        assert_eq!(
+            self.state,
+            CodePageState::Executable,
+            "calling a non-executable page is a programming error"
+        );
         let function: extern "C" fn(extern "C" fn() -> u64) -> u64 = std::mem::transmute(self.ptr);
         function(callback)
     }
@@ -110,7 +186,7 @@ impl Drop for ExecutableMemory {
         unsafe {
             const MEM_RELEASE: u32 = 0x8000;
             extern "system" {
-                fn VirtualFree(lp_address: *mut c_void, dw_size: usize, dw_free_type: u32) -> i32;
+                fn VirtualFree(addr: *mut c_void, size: usize, free_type: u32) -> i32;
             }
             let _ = VirtualFree(self.ptr as *mut c_void, 0, MEM_RELEASE);
         }
@@ -129,10 +205,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn guest_code_runs_natively() {
-        let mut memory = ExecutableMemory::new(64).expect("RWX allocation");
+    fn guest_code_runs_natively_after_wx_seal() {
+        let mut memory = ExecutableMemory::new(64).expect("RW allocation");
+        assert_eq!(memory.state(), CodePageState::Writable);
         // mov eax, 42 ; ret
         memory.write(&[0xB8, 42, 0, 0, 0, 0xC3]).unwrap();
+        memory.seal().unwrap();
+        assert_eq!(memory.state(), CodePageState::Executable);
+        assert!(memory.write(&[0x90]).is_err(), "sealed pages are read-only");
         assert_eq!(unsafe { memory.call() }, 42);
     }
 
