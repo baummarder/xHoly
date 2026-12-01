@@ -7,6 +7,7 @@ pub mod execution;
 pub mod execution_backend;
 pub mod gpu;
 pub mod guest_runtime;
+pub mod guest_threads;
 pub mod hle;
 pub mod kernel;
 pub mod loader;
