@@ -52,7 +52,7 @@ The GUI **does not launch PE guests**; it imports exported traces.
 |---|---|---|
 | PE32+ loader | **Implemented** | headers, sections, DIR64/HIGHLOW relocations, named/ordinal IAT, deterministic TLS template initialization (M67) |
 | x86-64 interpreter | **Implemented (bounded)** | 8/16/32/64-bit integer subset, prefixes, string instructions, structured faults; not a complete x86-64 CPU |
-| Native x64 test backend | **Experimental** | three known-safe programs, RX after write, explicit Win64/SysV ABI split; no PE code |
+| Native x64 test backend | **Experimental** | three known-safe programs, RX after write, explicit Win64/SysV ABI split; controlled synthetic PE entry execution since M69, no arbitrary PE code |
 | Native → HLE boundary | **Experimental** | harness-mediated call into the existing dispatcher with trace proof (M67) |
 | HLE registry / dispatcher | **Implemented** | 7 modules, 25 evidence-bearing entries, one runtime, typed faults |
 | Xbox APIs | **Partially implemented** | two argument-free queries implemented; several documented failure-path shims; 11 entries still `Unknown` |
