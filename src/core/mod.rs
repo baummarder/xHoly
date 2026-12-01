@@ -4,6 +4,7 @@ pub mod boot;
 pub mod cpu;
 pub mod emulation;
 pub mod execution;
+pub mod execution_backend;
 pub mod gpu;
 pub mod hle;
 pub mod kernel;
