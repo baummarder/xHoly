@@ -23,6 +23,31 @@ pub const RELOC_LOW: u16 = 2;
 pub const RELOC_HIGHLOW: u16 = 3;
 pub const RELOC_DIR64: u16 = 10;
 
+/// Parsed IMAGE_TLS_DIRECTORY64 fields, stored as RVAs.
+///
+/// xHoly supports a synchronous, callback-free subset only. Absent or
+/// unsupported forms are rejected by `tls_init_plan`, never guessed at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TlsDirectory {
+    pub start_rva: u32,
+    pub end_rva: u32,
+    pub index_rva: u32,
+    pub callbacks_rva: u32,
+    pub zero_fill: u32,
+    pub characteristics: u32,
+}
+
+/// Deterministic TLS initialization plan derived from a validated image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TlsPlan {
+    /// Copy of the TLS template bytes from the image file.
+    pub template: Vec<u8>,
+    /// RVA of the 4-byte TLS index slot.
+    pub index_rva: u32,
+    /// Additional zero-filled bytes after the template.
+    pub zero_fill: u32,
+}
+
 /// A parsed PE32+ section.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Section {
@@ -90,6 +115,8 @@ pub struct Pe64Image {
     pub imports: Vec<ImportDescriptor>,
     /// Base relocations.
     pub relocations: Vec<Relocation>,
+    /// TLS directory (data directory index 9), when present.
+    pub tls: Option<TlsDirectory>,
     /// Raw file bytes (kept for mapping).
     pub bytes: Vec<u8>,
 }
@@ -356,6 +383,44 @@ pub fn parse(data: &[u8]) -> Result<Pe64Image, Pe64Error> {
         }
     }
 
+    // TLS directory (index 9). Fields are stored as RVAs so validation
+    // does not depend on the preferred image base being available.
+    let tls = if let Some((tls_rva, tls_size)) = dir(9) {
+        if tls_rva != 0 && tls_size != 0 {
+            let off =
+                file_offset(&sections, tls_rva).ok_or(Pe64Error::Malformed("TLS directory RVA"))?;
+            if off + 40 > data.len() {
+                return Err(Pe64Error::Malformed("TLS directory outside file"));
+            }
+            let va_to_rva = |va: u64| -> Result<u32, Pe64Error> {
+                // A zero VA means "absent" for callback/index fields.
+                if va == 0 {
+                    return Ok(0);
+                }
+                let rel = va
+                    .checked_sub(image_base)
+                    .ok_or(Pe64Error::Malformed("TLS VA below image base"))?;
+                u32::try_from(rel).map_err(|_| Pe64Error::Malformed("TLS VA overflow"))
+            };
+            Some(TlsDirectory {
+                start_rva: va_to_rva(u64at(data, off).ok_or(Pe64Error::Malformed("TLS start"))?)?,
+                end_rva: va_to_rva(u64at(data, off + 8).ok_or(Pe64Error::Malformed("TLS end"))?)?,
+                index_rva: va_to_rva(
+                    u64at(data, off + 16).ok_or(Pe64Error::Malformed("TLS index"))?,
+                )?,
+                callbacks_rva: va_to_rva(
+                    u64at(data, off + 24).ok_or(Pe64Error::Malformed("TLS callbacks"))?,
+                )?,
+                zero_fill: u32at(data, off + 32).unwrap_or(0),
+                characteristics: u32at(data, off + 36).unwrap_or(0),
+            })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     Ok(Pe64Image {
         machine,
         image_base,
@@ -366,8 +431,66 @@ pub fn parse(data: &[u8]) -> Result<Pe64Image, Pe64Error> {
         sections,
         imports,
         relocations,
+        tls,
         bytes: data.to_vec(),
     })
+}
+
+/// Upper bound on xHoly's synthetic zero-fill block (emulator policy).
+pub const MAX_TLS_ZERO_FILL: u32 = 1024 * 1024;
+
+/// Build a deterministic TLS initialization plan for a parsed image.
+///
+/// Supported subset: no TLS callbacks, zero `Characteristics`, a template
+/// fully backed by raw section data, and a bounded zero-fill length. Any
+/// other configuration is rejected explicitly instead of being guessed at.
+pub fn tls_init_plan(image: &Pe64Image) -> Result<Option<TlsPlan>, Pe64Error> {
+    let Some(tls) = image.tls.as_ref() else {
+        return Ok(None);
+    };
+    if tls.callbacks_rva != 0 {
+        return Err(Pe64Error::Malformed(
+            "TLS callbacks are not supported by xHoly",
+        ));
+    }
+    if tls.characteristics != 0 {
+        return Err(Pe64Error::Malformed(
+            "unsupported TLS Characteristics value",
+        ));
+    }
+    if tls.start_rva > tls.end_rva || tls.end_rva > image.size_of_image {
+        return Err(Pe64Error::Malformed("TLS template range outside image"));
+    }
+    if tls.index_rva == 0
+        || tls
+            .index_rva
+            .checked_add(4)
+            .is_none_or(|end| end > image.size_of_image)
+    {
+        return Err(Pe64Error::Malformed("TLS index slot outside image"));
+    }
+    if tls.zero_fill > MAX_TLS_ZERO_FILL {
+        return Err(Pe64Error::Malformed("TLS zero-fill exceeds emulator limit"));
+    }
+    let len = (tls.end_rva - tls.start_rva) as usize;
+    if len > MAX_TLS_ZERO_FILL as usize {
+        return Err(Pe64Error::Malformed("TLS template exceeds emulator limit"));
+    }
+    let mut template = Vec::with_capacity(len);
+    for rva in tls.start_rva..tls.end_rva {
+        let off = file_offset(&image.sections, rva)
+            .ok_or(Pe64Error::Malformed("TLS template outside raw data"))?;
+        let byte = *image
+            .bytes
+            .get(off)
+            .ok_or(Pe64Error::Malformed("TLS template byte missing"))?;
+        template.push(byte);
+    }
+    Ok(Some(TlsPlan {
+        template,
+        index_rva: tls.index_rva,
+        zero_fill: tls.zero_fill,
+    }))
 }
 
 /// Convert an RVA to a file offset using the section table.
@@ -465,6 +588,9 @@ pub fn validate(image: &Pe64Image) -> Result<(), Pe64Error> {
             return Err(Pe64Error::Malformed("relocation site outside a section"));
         }
     }
+    // TLS is validated with the same rules the guest loader will use.
+    // Unsupported callback/characteristic forms are rejected here.
+    let _ = tls_init_plan(image)?;
     Ok(())
 }
 

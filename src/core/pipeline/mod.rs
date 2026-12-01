@@ -70,6 +70,10 @@ pub const STACK_SIZE: u64 = 64 * 1024;
 /// region, so it can never be executed by accident.
 pub const ENTRY_RETURN_SENTINEL: u64 = 0xFFFF_FFFF_FFFF_FF00;
 
+/// Deterministic guest address of xHoly's synthetic TLS block.
+/// It is not a host TLS slot and not an Xbox kernel address.
+pub const TLS_BLOCK_BASE: u64 = regions::TITLE + 0x10_0000;
+
 /// Why a guest session could not be created.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoadError {
@@ -92,6 +96,8 @@ pub enum LoadError {
     },
     /// The initial stack frame could not be written.
     StackSetup(CpuFault),
+    /// TLS directory validation or deterministic initialization failed.
+    Tls(Pe64Error),
 }
 
 impl fmt::Display for LoadError {
@@ -108,6 +114,7 @@ impl fmt::Display for LoadError {
                  below the {STACK_SIZE}-byte stack"
             ),
             Self::StackSetup(fault) => write!(f, "initial stack frame failed: {fault}"),
+            Self::Tls(e) => write!(f, "TLS initialization failed: {e}"),
         }
     }
 }
@@ -367,6 +374,8 @@ pub struct GuestSession {
     /// One record per retired instruction of the most recent `run`.
     /// Cleared at the start of every run; no host pointers are stored.
     step_records: Vec<StepRecord>,
+    /// Deterministic synthetic TLS initialization, when the image declares it.
+    tls_plan: Option<pe64::TlsPlan>,
 }
 
 /// What one retired guest instruction did (M33 boot trace source).
@@ -458,6 +467,34 @@ impl GuestSession {
             });
         }
 
+        // Synthetic TLS initialization. The template is copied to a
+        // deterministic guest block; the index slot receives the fixed
+        // value 1. No host TLS, callbacks, or Xbox kernel semantics are
+        // claimed. Unsupported TLS forms were already rejected by
+        // `pe64::validate`.
+        let tls_plan = pe64::tls_init_plan(&image).map_err(LoadError::Tls)?;
+        if let Some(plan) = &tls_plan {
+            if TLS_BLOCK_BASE
+                .checked_add(plan.template.len() as u64 + u64::from(plan.zero_fill))
+                .is_none_or(|end| end >= XMEM_HEAP_BASE)
+            {
+                return Err(LoadError::Tls(Pe64Error::Malformed(
+                    "TLS block does not fit the resident window",
+                )));
+            }
+            if !memory.write_bytes(TLS_BLOCK_BASE, &plan.template) {
+                return Err(LoadError::Tls(Pe64Error::Malformed(
+                    "TLS template write failed",
+                )));
+            }
+            let index_va = base + u64::from(plan.index_rva);
+            if !memory.write_bytes(index_va, &1u32.to_le_bytes()) {
+                return Err(LoadError::Tls(Pe64Error::Malformed(
+                    "TLS index write failed",
+                )));
+            }
+        }
+
         // Imports: one verdict per symbol, bound to its IAT slot.
         let imports = resolve_imports(&image, runtime.registry(), base);
         let mut slots = BTreeMap::new();
@@ -523,12 +560,23 @@ impl GuestSession {
             calling_convention: CallingConvention::default(),
             diagnostics,
             step_records: Vec::new(),
+            tls_plan,
         })
     }
 
     /// Loaded image metadata.
     pub fn image(&self) -> &ImageMeta {
         &self.image
+    }
+
+    /// Deterministic TLS plan applied at load time, if any.
+    pub fn tls_plan(&self) -> Option<&pe64::TlsPlan> {
+        self.tls_plan.as_ref()
+    }
+
+    /// Guest address of the synthetic TLS block, if TLS was initialized.
+    pub fn tls_block_addr(&self) -> Option<u64> {
+        self.tls_plan.as_ref().map(|_| TLS_BLOCK_BASE)
     }
 
     /// CPU state (IP, flags, registers).

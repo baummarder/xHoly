@@ -11,7 +11,9 @@
 //! code is written independently from public Win32/POSIX APIs.
 
 use crate::core::cpu::x64::{reg, X64Cpu};
-use crate::core::memory::GuestMemory;
+use crate::core::hle::runtime::{DispatchStatus, HleRuntime, HleValue, MAX_HLE_ARGS};
+use crate::core::hle::xmem::{XMEM_HEAP_BASE, XMEM_HEAP_SIZE};
+use crate::core::memory::{regions, GuestMemory};
 use std::ffi::c_void;
 
 /// Explicit backend selection. The interpreter remains the default.
@@ -173,6 +175,21 @@ pub enum ExecutionError {
     NativeFailure(String),
     InterpreterFailure(String),
     InvalidProgram,
+    /// Empty or malformed HLE module/symbol.
+    InvalidHleTarget(&'static str),
+    /// HLE argument count exceeds the ABI limit or has the wrong shape.
+    InvalidHleArguments,
+    /// An argument lies outside every guest address window.
+    InvalidGuestAddress(u64),
+    /// The HLE dispatch did not produce a trace record.
+    HleDispatchNotRecorded,
+}
+
+/// Structured result of a native-to-HLE boundary call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NativeHleResult {
+    pub status: DispatchStatus,
+    pub value: Option<u64>,
 }
 
 /// Minimal backend interface. Both implementations use the same result
@@ -480,6 +497,67 @@ pub fn run(
         ExecutionMode::Native => NativeBackend.execute(program, &mut buffer)?,
     };
     Ok(ExecutionOutcome { mode, result })
+}
+
+fn hle_value_to_u64(value: HleValue) -> u64 {
+    match value {
+        HleValue::Null => 0,
+        HleValue::Unsigned(v) => v,
+        HleValue::Signed(v) => v as u64,
+        HleValue::Boolean(v) => u64::from(v),
+    }
+}
+
+fn is_guest_word(value: u64) -> bool {
+    // Small immediates (flags, counts, indexes) are not addresses.
+    value <= u16::MAX as u64
+        || (regions::TITLE..XMEM_HEAP_BASE).contains(&value)
+        || (XMEM_HEAP_BASE..XMEM_HEAP_BASE + XMEM_HEAP_SIZE).contains(&value)
+}
+
+/// Controlled native-to-HLE transition boundary.
+///
+/// This is **harness-mediated**: native test code writes a call request
+/// into the shared buffer, and the harness forwards it to the *existing*
+/// `HleRuntime::dispatch`. It is not arbitrary guest code calling HLE and
+/// is not a secure sandbox. Exactly one trace record must be produced for
+/// every call, which proves that the single dispatcher was reached.
+pub fn native_hle_call(
+    runtime: &mut HleRuntime,
+    module: &str,
+    symbol: &str,
+    args: &[HleValue],
+) -> Result<NativeHleResult, ExecutionError> {
+    if module.is_empty() {
+        return Err(ExecutionError::InvalidHleTarget("empty module"));
+    }
+    if symbol.is_empty() {
+        return Err(ExecutionError::InvalidHleTarget("empty symbol"));
+    }
+    if args.len() > MAX_HLE_ARGS {
+        return Err(ExecutionError::InvalidHleArguments);
+    }
+    for arg in args {
+        match *arg {
+            HleValue::Unsigned(v) if !is_guest_word(v) => {
+                return Err(ExecutionError::InvalidGuestAddress(v));
+            }
+            HleValue::Signed(v) if !is_guest_word(v as u64) => {
+                return Err(ExecutionError::InvalidGuestAddress(v as u64));
+            }
+            HleValue::Unsigned(_) | HleValue::Signed(_) | HleValue::Boolean(_) | HleValue::Null => {
+            }
+        }
+    }
+    let before = runtime.dispatch_trace().len();
+    let result = runtime.dispatch(module, symbol, args);
+    if runtime.dispatch_trace().len() != before + 1 {
+        return Err(ExecutionError::HleDispatchNotRecorded);
+    }
+    Ok(NativeHleResult {
+        status: result.status,
+        value: result.value.map(hle_value_to_u64),
+    })
 }
 
 #[cfg(test)]
