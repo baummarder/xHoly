@@ -1,365 +1,71 @@
 <div align="center">
 
+<img src="assets/icons/xHoly-icon.png" alt="xHoly" width="180">
+
 # xHoly
 
-### An evidence-driven research emulator for Xbox One and Xbox Series X|S
-
-**Independent systems research · Rust · PE32+ · x86-64 · HLE · structured tracing**
+### Evidence-driven research into Xbox console software interfaces
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-2ea043.svg)](LICENSE)
-[![Milestone: M50](https://img.shields.io/badge/milestone-M50-2ea043.svg)](docs/milestone-49.md)
-[![HLE roadmap: 85.0%](https://img.shields.io/badge/HLE%20roadmap-85.0%25-2ea043.svg)](#15-current-development-status)
-[![Overall roadmap: 62.2%](https://img.shields.io/badge/overall-62.2%25-57606a.svg)](#15-current-development-status)
+[![Milestone: M67](https://img.shields.io/badge/milestone-M67-2ea043.svg)](docs/research/M67-NATIVE-RUNTIME.md)
+[![Rust](https://img.shields.io/badge/Rust-stable-dea584.svg)](Cargo.toml)
+[![Roadmap: HLE 85.0%](https://img.shields.io/badge/HLE%20roadmap-85.0%25-2ea043.svg)](#4-current-project-status)
+[![Roadmap: overall 62.2%](https://img.shields.io/badge/overall-roadmap-62.2%25-57606a.svg)](#4-current-project-status)
 
-**[Overview](#2-project-overview)** · **[Features](#3-feature-overview)** · **[Architecture](#4-architecture)** · **[Guest execution](#5-guest-execution-pipeline)** · **[Memory](#6-memory-architecture)** · **[HLE](#7-hle-system)** · **[Status](#15-current-development-status)** · **[Legal](#13-legal-and-compliance)**
+**Synthetic PE32+ · bounded x86-64 · one HLE registry · structured traces · Windows + Linux**
 
 </div>
 
----
-
-> **Status:** research prototype. xHoly executes *synthetic* PE32+ guests through a bounded x86-64 interpreter and a single Xbox HLE dispatcher. **No retail Xbox title has been verified to boot or run**, and no game compatibility is claimed.
+> **Status:** research prototype. xHoly runs **synthetic** PE32+ guests through a bounded x86-64 interpreter and a single Xbox HLE dispatcher. A controlled native x64 test backend exists but does **not** execute Xbox PE files. **No retail Xbox game has been verified to boot or run.**
 
 ---
 
-## Table of contents
+## 2. About xHoly
 
-1. [Project introduction](#1-project-introduction)
-2. [Project overview](#2-project-overview)
-3. [Feature overview](#3-feature-overview)
-4. [Architecture](#4-architecture)
-5. [Guest execution pipeline](#5-guest-execution-pipeline)
-6. [Memory architecture](#6-memory-architecture)
-7. [HLE system](#7-hle-system)
-8. [Synthetic guest lifecycle](#8-synthetic-guest-lifecycle)
-9. [Compatibility limitations](#9-compatibility-limitations)
-10. [Installation and building](#10-installation-and-building)
-11. [Documentation](#11-documentation)
-12. [Legal and compliance](#12-legal-and-compliance)
-13. [Licensing](#13-licensing)
-14. [Contributing](#14-contributing)
-15. [Current development status](#15-current-development-status)
-16. [Roadmap and acknowledgements](#16-roadmap-and-acknowledgements)
+xHoly studies how Xbox One and Xbox Series X|S software interfaces can be reimplemented independently from publicly verifiable evidence. Every Xbox API claim is gated by documentation, and unsupported behavior stays `Unknown` instead of being guessed.
 
----
-
-## 1. Project introduction
-
-xHoly is an independent, source-available research project that studies how a console's software interfaces can be reimplemented on a general-purpose host. It targets the **Xbox One family and Xbox Series X|S** software environment.
-
-The project is built around a strict principle: **an API is only implemented when its signature, parameters, return semantics and error behaviour are backed by publicly verifiable evidence.** Where evidence is incomplete, the interface stays unknown rather than being guessed.
-
-Practical goals:
-
-- understand PE32+ loading, relocation and import resolution in a guest context;
-- execute a small, well-tested subset of x86-64 with structured faults;
-- implement a single, evidence-gated Xbox HLE layer;
-- make every execution step inspectable through versioned traces;
-- keep research scaffolding visibly separate from actual Xbox APIs.
-
-xHoly is not affiliated with Microsoft, Xbox, Rockstar Games or Take-Two Interactive. See [Legal and compliance](#12-legal-and-compliance).
-
----
-
-## 2. Project overview
-
-| Question | Answer |
-|---|---|
-| What is it? | A Rust research prototype with a PE32+ loader, bounded x86-64 interpreter, guest memory model, HLE registry/dispatcher and trace subsystem. |
-| Why does it exist? | To explore console software-interface reimplementation using evidence-based engineering rather than assumption or copied code. |
-| What is modular? | Loader, pipeline, CPU, memory, ABI, HLE and diagnostics are separate crates/modules behind stable seams. |
-| What stage is it in? | Active research. Synthetic guests run end to end; retail compatibility is not demonstrated. |
-| What is explicitly out of scope? | Retail game execution, Xbox kernel ABI reproduction, Gen9 GPU emulation, D3D12-XS implementation, proprietary SDK integration. |
-
-Two execution systems coexist and must not be confused:
+The project keeps two execution systems visibly separate:
 
 | System | Guest CPU | Role |
 |---|---|---|
-| PE pipeline (`core::pipeline`) | bounded x86-64 (`X64Cpu`) | synthetic guests, HLE dispatch, trace export — the Xbox-HLE research path |
-| Game scaffold (`core::execution`) | AArch64 interpreter | early kernel/input/framebuffer experiments |
+| PE pipeline (`core::pipeline`) | bounded x86-64 (`X64Cpu`) | synthetic guests, HLE dispatch, trace export |
+| Game scaffold (`core::execution`) | AArch64 interpreter | early kernel/input/framebuffer experiments, not retail games |
 
-The GUI Launch action uses the **second** system. It does not launch PE/HLE guests. The GUI reaches PE/HLE data only by importing an exported trace file.
+The GUI **does not launch PE guests**; it imports exported traces.
 
 ---
 
-## 3. Feature overview
+## 3. Project Goals
 
-Statuses describe code that exists and is tested — not roadmap promises.
+- Load and inspect PE32+ images with one parser and one import resolver.
+- Execute a small, explicitly bounded x86-64 subset with structured faults.
+- Implement only Xbox APIs whose documented behavior can be cited.
+- Make every execution step inspectable through versioned traces.
+- Keep xHoly-owned VM services separate from Xbox compatibility claims.
+- Prepare, incrementally, a native execution backend without abandoning the interpreter.
 
-| Feature | Status | What actually exists |
+---
+
+## 4. Current Project Status
+
+| Area | Status | Reality |
 |---|---|---|
-| PE32+ loading | Implemented | Parse, structural validation, section mapping, base relocations (DIR64/HIGHLOW) |
-| Import resolution | Implemented | One shared resolver used by analyzer, binding and dispatch |
-| x86-64 CPU interpreter | Partially implemented | Bounded 8/16/32/64-bit GPR subset, prefix/ModRM/SIB/REX/RIP-relative decoding, structured faults |
-| Guest memory | Implemented | Routed flat window + guest heap, bounds and protection validation |
-| Guest allocation | Partially implemented | Bump allocator; raw XMem attributes recorded, never decoded |
-| Guest stack | Implemented | Configurable bounds, push/pop overflow and underflow faults |
-| Microsoft x64 ABI | Implemented | RCX/RDX/R8/R9, stack arguments, shadow-space checks in strict mode, RAX return |
-| Xbox HLE registry | Implemented | 7 modules, 25 evidence-bearing entries |
-| HLE resolver / dispatcher | Implemented | One runtime, typed faults, bounded failure log and dispatch trace |
-| Guest COM | Experimental | xHoly-owned IIDs, objects and vtable slots; no Xbox COM ABI claimed |
-| Synthetic guest execution | Implemented | Three-call lifecycle program with defined success/failure exits |
-| Trace export / import | Implemented | `xholy-trace` schema v2, v1 import compatibility, validation |
-| GUI trace inspection | Implemented | Timeline, registers, imports, HLE calls, faults and boot panels |
-| GUI PE launch | Not implemented | Launch runs the legacy AArch64 scaffold |
-| GPU research | Experimental | Host presentation (wgpu/Vulkan/OpenGL/software); no guest draw translation |
-| Xbox kernel research | Unsupported | No verified Gen9 kernel ABI; XAM ordinals are Xbox 360-only context |
-| Gen9 GPU / D3D12-XS | Unsupported | Architecture stub only; no device, resources or draw calls |
-| Retail compatibility | Not implemented | No demonstrated boot or game execution |
-
----
-
-## 4. Architecture
-
-![xHoly architecture](assets/readme/diagrams/architecture.svg)
-
-```mermaid
-flowchart LR
-    CLI[CLI] --> LOAD[PE32+ loader]
-    CLI --> SESSION[GuestSession]
-    GUI[GUI trace viewer] -. imported trace .-> TRACE
-    SESSION --> CPU[x86-64 interpreter]
-    SESSION --> MEM[GuestMemory / GuestSpace]
-    SESSION --> ABI[Microsoft x64 ABI]
-    SESSION --> DISP[HLE dispatcher]
-    DISP --> RES[HLE resolver]
-    RES --> XBOX[Xbox HLE registry]
-    DISP --> VM[xHoly VM services]
-    CPU --> TRACE[Execution trace]
-    DISP --> TRACE
-    TRACE --> GUI
-```
-
-Solid components are implemented; dashed links show the trace-only GUI bridge. The full-size original diagram is in [`assets/readme/diagrams/architecture.svg`](assets/readme/diagrams/architecture.svg).
-
-Design rules:
-
-- one registry, one resolver, one dispatcher;
-- guest addresses never become host pointers;
-- xHoly VM services (`xh_vm.*`) live in a separate namespace and are never counted as Xbox APIs;
-- no second CPU or loader is introduced for tests.
-
----
-
-## 5. Guest execution pipeline
-
-![Synthetic guest execution](assets/readme/diagrams/guest-execution.svg)
-
-The implemented path is:
-
-1. **PE32+ parse and validation** — headers, sections, imports, base relocations.
-2. **Image mapping** into the 1 GiB flat resident window.
-3. **Import resolution** — every symbol gets a verdict from the shared resolver.
-4. **Guest setup** — stack bounds, entry sentinel, registered IAT slots.
-5. **CPU stepping** — bounded instructions; unknown encodings raise structured faults.
-6. **ABI argument reads** — registers first, then stack arguments; RAX receives the return value.
-7. **HLE dispatch** — the single runtime completes, fails, or reports Unknown/Unsupported.
-8. **Stop and report** — one `StopReason` is recorded with CPU state and events.
-9. **Trace export** — versioned JSON that the GUI can reopen.
-
-Possible stop reasons include `Returned`, `Halted`, `ExitedImage`, `StepsExhausted`, `Fault`, `AbiFault`, `UnsupportedImport`, `UnknownImport` and `HleFailure`. A guest that merely stops is **not** treated as successful; tests assert an explicit result marker.
-
-The diagram does not imply a GUI launch path for PE files. See [`assets/readme/diagrams/guest-execution.svg`](assets/readme/diagrams/guest-execution.svg).
-
----
-
-## 6. Memory architecture
-
-![Memory model](assets/readme/diagrams/memory-model.svg)
-
-Four concepts are kept strictly apart:
-
-| Concept | Implementation | Rule |
-|---|---|---|
-| Xbox guest address space | conceptual layout around `regions::TITLE` | guest virtual addresses only |
-| xHoly `GuestHeap` | bump region at `XMEM_HEAP_BASE`, 8 GiB, 16-byte fallback alignment | xHoly bookkeeping, **not** an Xbox title heap |
-| Guest stack | top at `XMEM_HEAP_BASE`, 64 KiB window | bounds enforced on push/pop |
-| Host backing memory | per-allocation `Vec<u8>` inside the heap and flat buffer | never exposed to the guest |
-
-`GuestSpace` routes addresses between the flat window and the heap. Both backends reject unmapped ranges, crossing-allocation access, double frees and protection violations. `XMemGetTitleHeap()` returns `NULL` because there is no Xbox title partition; no guest pointer is fabricated.
-
-NDA-gated layouts (`XALLOC_ATTRIBUTES`, `XMEM_BASIC_INFORMATION`, `XMEM_WORKING_SET_STATISTICS`) are not recreated from Windows analogues. See [`assets/readme/diagrams/memory-model.svg`](assets/readme/diagrams/memory-model.svg) and [memory notes](docs/milestone-49-memory-safety.md).
-
----
-
-## 7. HLE system
-
-![HLE pipeline](assets/readme/diagrams/hle-pipeline.svg)
-
-The Xbox compatibility registry currently contains **7 modules and 24 function entries**:
-
-| State | Count | Meaning |
-|---|---:|---|
-| Implemented | 2 | full documented behaviour under xHoly's platform model |
-| PartiallyImplemented | 8 | documented, truthful failure paths only |
-| Unsupported | 2 | known name, no implementable interface |
-| Unknown | 13 | evidence gate not passed |
-
-Modules: `xam.xex`, `xgameruntime.dll`, `d3d12_xs.dll`, `xmem.dll`, `xg_xs.dll`, `gameinput.dll`, `msvcp140.dll`.
-
-Fully implemented APIs:
-
-- `XMemIsToolsMemAvailable()` → `FALSE` is truthful because xHoly has no profiling mode.
-- `XMemGetTitleHeap()` → `NULL` is truthful because xHoly has no Xbox title heap.
-
-Partially implemented APIs: `XMemAlloc`, `XMemFree` (attributes recorded verbatim, NDA layout not decoded), `XMemGetWin32HeapStatistics` and `XMemGetWin32HeapName` (documented failure paths only, no fabricated success).
-
-Evidence policy:
-
-| Class | Meaning | Release? |
-|---|---|---|
-| A | direct, unambiguous official documentation for the exact Xbox API and platform | yes, if all required fields are A/B |
-| B | multiple reliable sources covering signature and main semantics | yes for the covered subset |
-| C | third-party reverse engineering, Windows analogies or adjacent APIs | **no** |
-| D | NDA-restricted, unknown or incomplete | **no** |
-
-No API is promoted to improve a percentage. `HleRuntime::with_foundation()` registers six implementations; `with_xh_vm()` adds 22 xHoly VM services that are explicitly not Xbox APIs. Full inventory: [`docs/xbox-hle-inventory.md`](docs/xbox-hle-inventory.md). See [`assets/readme/diagrams/hle-pipeline.svg`](assets/readme/diagrams/hle-pipeline.svg).
-
----
-
-## 8. Synthetic guest lifecycle
-
-![Synthetic lifecycle](assets/readme/diagrams/synthetic-lifecycle.svg)
-
-The M49 fixture `pe64::synthetic_lifecycle_guest()` builds a PE32+ program with three `xmem.dll` imports:
-
-| IAT RVA | Import | Arity |
-|---|---|---:|
-| `0x1600` | `XMemAlloc` | 2 |
-| `0x1610` | `XMemFree` | 2 |
-| `0x1620` | `XMemIsToolsMemAvailable` | 0 |
-
-Program flow:
-
-1. allocate 64 bytes through HLE;
-2. write marker `0x22` through the returned guest pointer;
-3. read it back through `GuestSpace`;
-4. compare and branch on mismatch;
-5. call the argument-free query and require `FALSE`;
-6. free the exact pointer;
-7. return with `RAX = 0x4D39`; failure writes `RAX = 0`.
-
-Success requires three ordered dispatches, a guest pointer inside `XMEM_HEAP_BASE`, 16-byte fallback alignment, the marker round-trip and `StopReason::Returned`. Negative cases produce a defined failure exit, a typed `HleFailure`, or `StepsExhausted`. Seven integration tests cover these paths.
-
-This validates a **synthetic connected execution path**. It does not demonstrate retail game compatibility. See [`tests/synthetic_guest_runtime_tests.rs`](tests/synthetic_guest_runtime_tests.rs) and [`docs/milestone-49-guest-runtime.md`](docs/milestone-49-guest-runtime.md).
-
----
-
-## 9. Compatibility limitations
-
-- **No retail Xbox game has been verified to boot or run.**
-- The `X64Cpu` interpreter has no SSE/SSE2/AVX state (a separate WASM JIT research branch models some SIMD, but it is not the PE guest path).
-- Integer operand sizes 8/16/32/64, the documented arithmetic/bit/environment families, bounded REP string instructions, the 0x67 address-size override and 16-bit stack frames are implemented. SSE/AVX, `LOCK`, far transfers, system calls and most other system instructions are absent.
-- No complete Xbox kernel ABI; XAM ordinals come from Xbox 360 material and are not used as evidence.
-- No Gen9 GPU, no D3D12-XS device/resources/draw calls, no shader translation.
-- No GDK dependency and no proprietary SDK material.
-- The GUI Launch path is a different, experimental system.
-
-The percentages in this README are **internal roadmap coverage**. They do not represent Xbox game compatibility, hardware accuracy or functional completeness.
-
----
-
-## 10. Installation and building
-
-See **[Install.md](Install.md)** for platform setup and runtime dependencies. This README does not duplicate or contradict those instructions.
-
-```bash
-cargo build --workspace
-cargo test --workspace
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo fmt --all -- --check
-```
-
-A stable Rust toolchain with Cargo and a C/C++ toolchain for `build.rs` are used by the workspace. No Microsoft SDK is required.
-
-Verified CLI commands:
-
-```bash
-cargo run -- --progress
-cargo run -- --analyze path/to/guest.exe
-cargo run -- --trace path/to/guest.exe --trace-file-out trace.xholy-trace.json
-cargo run -- --guest-test
-cargo run -- --guest-lifecycle
-cargo run -- --guest-lifecycle --lifecycle-trace-out lifecycle.xholy-trace.json
-cargo run -- --gui --gui-trace lifecycle.xholy-trace.json
-cargo run -- --gui-tui
-cargo run -- --drives
-cargo run -- --mount D:\ --list
-cargo run -- --game path/to/image
-```
-
-`--json` keeps its original bare-report shape; `--trace-file-out` and `--lifecycle-trace-out` write versioned, GUI-importable documents.
-
----
-
-## 11. Documentation
-
-| Topic | Document |
-|---|---|
-| Architecture decision record | [ADR 0001](docs/adr/0001-target-architecture.md) |
-| API inventory and evidence | [docs/xbox-hle-inventory.md](docs/xbox-hle-inventory.md) |
-| Evidence model | [docs/research/evidence-model.md](docs/research/evidence-model.md) |
-| 95 % feasibility roadmap | [docs/research/m46-95-percent-roadmap.md](docs/research/m46-95-percent-roadmap.md) |
-| CPU semantics | [docs/cpu-arithmetic.md](docs/cpu-arithmetic.md), [docs/cpu-control-flow.md](docs/cpu-control-flow.md) |
-| Guest COM | [docs/guest-com.md](docs/guest-com.md) |
-| M49 milestone | [docs/milestone-49.md](docs/milestone-49.md) |
-| Legal policy | [LEGAL.md](LEGAL.md) |
-| Trademark policy | [TRADEMARKS.md](TRADEMARKS.md) |
-| Research rules | [docs/legal/RESEARCH_POLICY.md](docs/legal/RESEARCH_POLICY.md) |
-| Technical vs legal status | [docs/legal/COMPATIBILITY_MATRIX.md](docs/legal/COMPATIBILITY_MATRIX.md) |
-| Licences | [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) |
-
-All original diagrams live in [`assets/readme/diagrams/`](assets/readme/diagrams/). The screenshots directory intentionally contains no simulated product images; see [its note](assets/readme/screenshots/README.md).
-
----
-
-## 12. Legal and compliance
-
-xHoly is an independent research project. It is **not** affiliated with, endorsed by, sponsored by or approved by Microsoft, Xbox, Rockstar Games or Take-Two Interactive. All third-party trademarks belong to their respective owners.
-
-Key points:
-
-- Research is conducted under applicable copyright/interoperability law, notably [§ 69a/69d/69e UrhG](https://www.gesetze-im-internet.de/urhg/__69e.html) and [EU Directive 2009/24/EC](https://eur-lex.europa.eu/eli/dir/2009/24/oj/eng). These exceptions are narrow and conditional — **not** a blanket permission.
-- No Microsoft SDK, GDK, NDA material, firmware, keys, proprietary source code or game assets are distributed.
-- Third-party names are used only for identification and compatibility context; no official branding is copied.
-- No company has been contacted, and no permission or partnership is claimed.
-
-Detailed sources, uncertainties and policies: [LEGAL.md](LEGAL.md) · [TRADEMARKS.md](TRADEMARKS.md) · [Research policy](docs/legal/RESEARCH_POLICY.md) · [Compatibility matrix](docs/legal/COMPATIBILITY_MATRIX.md) · [Rightsholder channels](docs/legal/RIGHTSHOLDER_CONTACTS.md).
-
-**This documentation is informational and is not legal advice.** Users must comply with applicable law and licences.
-
----
-
-## 13. Licensing
-
-xHoly is licensed under **Apache License 2.0** ([LICENSE](LICENSE)). Direct Rust dependencies use MIT, Apache-2.0, dual MIT/Apache or CC0 licences; the bundled Inter font is under SIL OFL 1.1. Crate metadata has not been separately legal-reviewed, and the Scala build's dependencies are flagged as outside the Cargo audit. Full details and unresolved items: [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
-
----
-
-## 14. Contributing
-
-Bug reports should include the exact command, fixture or PE file, and an exported trace. Feature requests must identify publicly verifiable evidence for any proposed Xbox API. Pull requests should keep one registry, one resolver and one dispatcher; add unit and synthetic-guest tests; and run all four quality gates. See [CONTRIBUTING.md](CONTRIBUTING.md), [Agents.md](Agents.md) and the [research policy](docs/legal/RESEARCH_POLICY.md).
-
----
-
-## 15. Current development status
-
-### Registry
-
-| Metric | Verified value |
-|---|---:|
-| Xbox HLE modules | 7 |
-| API entries | 25 |
-| Implemented | 2 |
-| PartiallyImplemented | 8 |
-| Unsupported | 2 |
-| Unknown | 13 |
-| Registered foundation implementations | 9 |
-| xHoly VM modules / services (not Xbox APIs) | 5 / 22 |
-| x86-64 interpreter unit tests | 110 |
+| PE32+ loader | **Implemented** | headers, sections, DIR64/HIGHLOW relocations, named/ordinal IAT, deterministic TLS template initialization (M67) |
+| x86-64 interpreter | **Implemented (bounded)** | 8/16/32/64-bit integer subset, prefixes, string instructions, structured faults; not a complete x86-64 CPU |
+| Native x64 test backend | **Experimental** | three known-safe programs, RX after write, explicit Win64/SysV ABI split; no PE code |
+| Native → HLE boundary | **Experimental** | harness-mediated call into the existing dispatcher with trace proof (M67) |
+| HLE registry / dispatcher | **Implemented** | 7 modules, 25 evidence-bearing entries, one runtime, typed faults |
+| Xbox APIs | **Partially implemented** | two argument-free queries implemented; several documented failure-path shims; 11 entries still `Unknown` |
+| Guest COM | **Experimental** | xHoly-owned IIDs/vtables, no Xbox COM ABI claimed |
+| GPU | **Research only** | host-side `wgpu` presentation and shader research, **not** Xbox GPU emulation |
+| Windows GUI runtime | **Implemented (GUI only)** | windowed launcher + trace viewer; no games |
+| Linux GUI | **Not tested at runtime** | code paths exist; no confirmed working run |
+| macOS GUI | **Partial / unstable** | see [OS Specialists](#13-os-specialists) |
+| Retail compatibility | **Unsupported** | no retail package loading, no GPU command translation |
+
+Roadmap percentages above are derived from `progress.json` and are **not** game-compatibility numbers.
 
 ### Progress report (derived)
-
-The following block is generated from [`progress.json`](progress.json) by [`src/progress.rs`](src/progress.rs); a unit test fails if it goes stale. Run `xholy --progress` for the same output.
 
 **Overall roadmap completion: 62.2%**
 
@@ -379,10 +85,147 @@ Last verification: 2026-11-29.
 
 Calculation: each task adds `weight x credit` to its category, where credit is 0 for Planned and Blocked, 0.5 for Partially Implemented, and 1 for Implemented and Verified. Task weights total 100 within each category, so the category sum is its completion percentage. Overall completion is the category completion weighted by the category weights. Everything is derived from `progress.json` by `src/progress.rs`. This measures roadmap progress only, not game compatibility, production readiness or retail boot success.
 
+## 5. Architecture Overview
+
+![xHoly architecture](assets/readme/diagrams/architecture.svg)
+
+```mermaid
+flowchart LR
+  CLI --> LOAD[PE32+ loader + TLS]
+  CLI --> SESSION[GuestSession]
+  SESSION --> CPU[x86-64 interpreter]
+  SESSION --> NATIVE[Native test backend]
+  SESSION --> MEM[GuestMemory / GuestHeap]
+  SESSION --> ABI[Microsoft x64 ABI]
+  SESSION --> DISP[single HLE dispatcher]
+  CPU --> TRACE[Execution trace]
+  NATIVE --> BOUND[native→HLE boundary]
+  BOUND --> DISP
+  DISP --> TRACE
+  TRACE --> GUI[GUI trace viewer]
+```
+
+Design rules: one registry, one resolver, one dispatcher; guest addresses never become host pointers; xHoly VM services (`xh_vm.*`) are never counted as Xbox APIs.
+
 ---
 
-## 16. Roadmap and acknowledgements
+## 6. CPU Execution Architecture
 
-M33–M48 established the loader, CPU subset, HLE registry, guest COM, trace schema and evidence gates. M49 added a connected synthetic multi-call guest, further x64 instructions and a CWDE correction. Next technical goals: more synthetic programs with stack arguments, COM calls and negative paths; continued search for class-A/B scalar Xbox APIs; keep the evidence gate and progress formula unchanged. No dates are promised.
+The default backend is the interpreter in `src/core/cpu/x64.rs` (`X64Cpu`, `CpuFault`, `StepOutcome`). It supports a documented integer subset with ModRM/SIB, REX, `0x66` operand size, `0x67` address size, string instructions, bit operations and a virtual CPU environment. Unsupported encodings raise structured faults instead of being guessed.
 
-Thanks to the public documentation authors and open-source ecosystems (Rust, wgpu, winit, ratatui, Inter) that make independent research possible. No proprietary SDK or commercial game content is included or required.
+`src/core/cpu/translator.rs` and `src/jit/` are decode→IR and WASM research branches; they are not the PE guest path. `src/core/cpu/arm64.rs` belongs to the separate game scaffold.
+
+---
+
+## 7. Native Execution and Interpreter Fallback
+
+`src/core/execution_backend.rs` provides `ExecutionMode`, `ExecutionResult`, `ExecutionError`, `ExecutionBackend`, `InterpreterBackend`, `NativeBackend`, and `resolve_mode()`. The interpreter remains the default; native execution must be requested explicitly and applies only to a closed set of synthetic programs. Unsupported native programs fall back **before** execution.
+
+Native code pages are allocated RW, made RX, executed, and released. RFLAGS is caller-clobbered across the host C ABI and is reported as `None` for native results. This is a controlled test mechanism, **not** a secure sandbox and not Xbox PE execution.
+
+---
+
+## 8. PE Loader and TLS
+
+`src/core/loader/pe64.rs` parses and maps PE32+ images. Since M67 it also parses the TLS directory (data directory 9), validates its bounds, rejects callbacks and unsupported characteristics, and produces a deterministic initialization plan (`TlsPlan`). `GuestSession` copies the template to a fixed synthetic guest block and writes a fixed index value. Windows TLS compatibility is **not** claimed.
+
+---
+
+## 9. HLE Architecture
+
+`src/core/hle/mod.rs` holds the registry (`ImplementationState`, `AbiKnowledge`); `resolve.rs` computes verdicts; `runtime.rs` owns `HleRuntime::dispatch`, argument extraction and typed failures. Evidence classes and release gates are defined in `docs/research/evidence-model.md`. Class C/D material never authorizes an implementation.
+
+---
+
+## 10. Native-to-HLE Boundary
+
+M67 adds `native_hle_call()` in `src/core/execution_backend.rs`. It validates module, symbol, arguments and guest address ranges, then forwards the call to the **existing** `HleRuntime::dispatch`. Each call must produce exactly one dispatch trace record; tests assert this, proving no second dispatcher exists. Native-produced argument bytes can drive the boundary, but arbitrary guest code still cannot call HLE directly.
+
+---
+
+## 11. GPU Research
+
+`src/core/gpu/wgpu_backend.rs` presents synthetic output through wgpu; `src/core/shader/` contains DXIL/HLSL/SPIR-V/WGSL research. There is no guest device, no D3D12-XS command translation, no Xbox texture decoding, and no GPU coherence model. Xbox One (GCN-era) and Series X|S (RDNA2) requirements are different; both remain research topics.
+
+---
+
+## 12. Development Environments
+
+| Platform | Development | Runtime status |
+|---|---|---|
+| Windows 11 x86-64 | primary | GUI works; no retail games |
+| Arch Linux | active | no runtime confirmed |
+| openSUSE | active | no runtime confirmed |
+| Debian | active | no runtime confirmed |
+| Ubuntu | active | no runtime confirmed |
+| macOS High Sierra 10.13 | specialist | GUI partially works, unstable/incomplete |
+
+---
+
+## 13. OS Specialists
+
+### Baummarder — *knows all supported development environments*
+
+Development environments:
+
+<p>
+  <img src="https://img.shields.io/badge/Windows_11-0078D4?style=for-the-badge" alt="Windows 11" height="28">
+  <img src="https://cdn.simpleicons.org/archlinux/1793D1" alt="Arch Linux" width="26">
+  <img src="https://cdn.simpleicons.org/opensuse/73BA25" alt="openSUSE" width="26">
+  <img src="https://cdn.simpleicons.org/debian/A81D33" alt="Debian" width="26">
+  <img src="https://cdn.simpleicons.org/ubuntu/E95420" alt="Ubuntu" width="26">
+</p>
+
+**Runtime status:** Windows GUI only, no retail Xbox games. Linux distributions: nothing confirmed working yet.
+
+### codingiltis — *macOS specialist*
+
+Development environment:
+
+<p><img src="https://cdn.simpleicons.org/apple/000000" alt="macOS" width="28"> macOS High Sierra 10.13</p>
+
+**Runtime status:** macOS GUI partially works but is unstable and incomplete. No retail Xbox games.
+
+*Logo provenance:* the Linux/macOS marks are rendered from Simple Icons (CC0 1.0 icon graphics; Apple, Arch, openSUSE, Debian and Ubuntu trademarks remain their owners'). The Windows mark is a shields.io typographic badge because no CC0 Windows icon is available from that set. No logo files were copied into this repository.
+
+---
+
+## 14. Installation and Building
+
+```sh
+cargo fmt --all -- --check
+cargo check --workspace
+cargo test --workspace
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+```
+
+Run the CLI with `cargo run -- --help`. See [INSTALL.md](INSTALL.md) for platform setup. GUI tests are Windows-oriented; Linux runtime behavior is not yet verified.
+
+---
+
+## 15. Roadmap
+
+| Milestone | Focus | State |
+|---|---|---|
+| M60–M63 | CPU expansion, strings, address/stack | done |
+| M64 | class-A XMem failure path | done |
+| M65 | physical-page research/WIP | uncommitted locally |
+| M66 | native execution foundation + equivalence harness | done |
+| M67 | TLS + native-to-HLE boundary + README rework | this milestone |
+| M68+ | loader initialization depth, threads, exceptions, GPU research | planned |
+
+An architecture conflict remains recorded: `docs/adr/0001-target-architecture.md` names Xbox One a non-goal, while current project direction keeps Xbox One in scope. No ADR was changed without an approved decision.
+
+---
+
+## 16. Contributing
+
+Read `AGENTS.md`, `CONTRIBUTING.md`, and `docs/research/evidence-model.md`. Attribution and co-author rules are in `AGENTS.md`. Do not add APIs without class-A/B evidence and tests; do not change progress metrics for research or infrastructure.
+
+---
+
+## 17. License and Legal Disclaimer
+
+xHoly is licensed under [Apache-2.0](LICENSE). It is independent of XCL: no XCL source code, copied implementation, or runtime dependency is used. See [LEGAL.md](LEGAL.md), [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) and [TRADEMARKS.md](TRADEMARKS.md).
+
+xHoly is not affiliated with Microsoft or any console manufacturer. No proprietary SDK material, keys, game files, or DRM circumvention are included. No retail game compatibility is claimed.
