@@ -1443,3 +1443,232 @@ mod tests {
         ));
     }
 }
+
+// ---------------------------------------------------------------------------
+// M71: PE32+ exception directory (.pdata) and UNWIND_INFO (.xdata) read-only
+// parsing. These are public PE format facts, not Xbox-specific invention.
+//
+// This is *metadata* only. Nothing here implements Windows SEH, exception
+// dispatch, stack unwinding, `RtlVirtualUnwind`, scope-table execution, or
+// `__CxxFrameHandler`. Guest execution keeps using `CpuFault`; this module
+// simply exposes what the image declares, structured and bounds-checked.
+// ---------------------------------------------------------------------------
+
+/// `IMAGE_DIRECTORY_ENTRY_EXCEPTION`: data directory index 3 (.pdata).
+pub const IMAGE_DIRECTORY_ENTRY_EXCEPTION: usize = 3;
+/// `UNW_FLAG_EHANDLER`: exception handler routine follows the unwind codes.
+pub const UNW_FLAG_EHANDLER: u8 = 0x1;
+/// `UNW_FLAG_UHANDLER`: termination handler routine follows the unwind codes.
+pub const UNW_FLAG_UHANDLER: u8 = 0x2;
+/// `UNW_FLAG_CHAININFO`: a chained `IMAGE_RUNTIME_FUNCTION_ENTRY` follows.
+pub const UNW_FLAG_CHAININFO: u8 = 0x4;
+
+/// Size of `IMAGE_RUNTIME_FUNCTION_ENTRY`.
+pub const RUNTIME_FUNCTION_ENTRY_SIZE: usize = 12;
+/// Size of `UNWIND_INFO` header before unwind codes.
+pub const UNWIND_INFO_HEADER_SIZE: usize = 4;
+/// Size of `UNWIND_CODE`.
+pub const UNWIND_CODE_SIZE: usize = 2;
+
+/// `IMAGE_RUNTIME_FUNCTION_ENTRY` (public PE32+ format, 12 bytes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RuntimeFunction {
+    /// `BeginAddress`: RVA of the start of the function (inclusive).
+    pub begin_address: u32,
+    /// `EndAddress`: RVA of the end of the function (exclusive).
+    pub end_address: u32,
+    /// `UnwindInfoAddress`: RVA of `UNWIND_INFO`.
+    pub unwind_info_address: u32,
+}
+
+/// `UNWIND_CODE` (public PE32+ format, 2 bytes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnwindCode {
+    /// `CodeOffset`: byte offset from start of prolog.
+    pub code_offset: u8,
+    /// `UnwindOpAndInfo`: low nibble = opcode, high nibble = op info.
+    pub unwind_op_and_info: u8,
+}
+
+impl UnwindCode {
+    /// Unwind opcode (low nibble of `UnwindOpAndInfo`).
+    pub fn op(&self) -> u8 {
+        self.unwind_op_and_info & 0x0F
+    }
+    /// Op info (high nibble of `UnwindOpAndInfo`).
+    pub fn info(&self) -> u8 {
+        self.unwind_op_and_info >> 4
+    }
+}
+
+/// `UNWIND_INFO` (public PE32+ format). Bounds-checked; never executed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnwindInfo {
+    /// Version (bits 0-2 of first byte).
+    pub version: u8,
+    /// Flags (bits 3-7 of first byte): `UNW_FLAG_*`.
+    pub flags: u8,
+    /// `SizeOfProlog`.
+    pub size_of_prolog: u8,
+    /// `CountOfCodes` (number of `UNWIND_CODE` entries, unpadded).
+    pub count_of_codes: u8,
+    /// `FrameRegister` (low nibble of 4th byte).
+    pub frame_register: u8,
+    /// `FrameOffset` (high nibble of 4th byte).
+    pub frame_offset: u8,
+    /// Unwind codes (length `CountOfCodes`; padding to even count ignored).
+    pub codes: Vec<UnwindCode>,
+    /// `ExceptionHandler` RVA when `UNW_FLAG_EHANDLER`/`UNW_FLAG_UHANDLER`.
+    pub exception_handler: Option<u32>,
+    /// File offset (RVA) where handler data would begin, when present.
+    pub handler_data_rva: Option<u32>,
+    /// Chained `IMAGE_RUNTIME_FUNCTION_ENTRY` when `UNW_FLAG_CHAININFO`.
+    pub chained: Option<RuntimeFunction>,
+}
+
+impl UnwindInfo {
+    /// Whether `UNW_FLAG_EHANDLER` is set.
+    pub fn has_exception_handler(&self) -> bool {
+        self.flags & UNW_FLAG_EHANDLER != 0
+    }
+    /// Whether `UNW_FLAG_UHANDLER` is set.
+    pub fn has_termination_handler(&self) -> bool {
+        self.flags & UNW_FLAG_UHANDLER != 0
+    }
+    /// Whether `UNW_FLAG_CHAININFO` is set.
+    pub fn has_chained_entry(&self) -> bool {
+        self.flags & UNW_FLAG_CHAININFO != 0
+    }
+}
+
+/// Locate data directory `index` in the retained original file bytes.
+fn data_directory(bytes: &[u8], index: usize) -> Option<(u32, u32)> {
+    let pe = u32at(bytes, 0x3C)? as usize;
+    let coff = pe.checked_add(4)?;
+    let optional = coff.checked_add(20)?;
+    let optional_size = u32at(bytes, coff + 16)? as usize;
+    let dir_count = u32at(bytes, optional + 108).unwrap_or(0) as usize;
+    if index >= dir_count || 112 + index * 8 + 8 > optional_size {
+        return None;
+    }
+    let o = optional + 112 + index * 8;
+    Some((u32at(bytes, o)?, u32at(bytes, o + 4)?))
+}
+
+/// Parse `IMAGE_DIRECTORY_ENTRY_EXCEPTION` (`.pdata`): `RUNTIME_FUNCTION[]`.
+///
+/// Returns an empty vec when no exception directory is present. Structured
+/// `Pe64Error::Malformed` on size, bounds, or ordering violations. Read-only.
+pub fn exception_directory(image: &Pe64Image) -> Result<Vec<RuntimeFunction>, Pe64Error> {
+    let (rva, size) = match data_directory(&image.bytes, IMAGE_DIRECTORY_ENTRY_EXCEPTION) {
+        Some((rva, size)) if rva != 0 && size != 0 => (rva, size),
+        _ => return Ok(Vec::new()),
+    };
+    if !(size as usize).is_multiple_of(RUNTIME_FUNCTION_ENTRY_SIZE) {
+        return Err(Pe64Error::Malformed("exception directory size"));
+    }
+    let count = size as usize / RUNTIME_FUNCTION_ENTRY_SIZE;
+    if count > image.size_of_image as usize {
+        return Err(Pe64Error::Malformed("exception directory size"));
+    }
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let entry_rva = rva
+            .checked_add((i * RUNTIME_FUNCTION_ENTRY_SIZE) as u32)
+            .ok_or(Pe64Error::Malformed("exception entry overflow"))?;
+        let bytes = image
+            .read_rva(entry_rva, RUNTIME_FUNCTION_ENTRY_SIZE)
+            .ok_or(Pe64Error::Malformed("exception entry"))?;
+        let begin_address = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        let end_address = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+        let unwind_info_address = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+        if begin_address >= end_address {
+            return Err(Pe64Error::Malformed("exception begin/end"));
+        }
+        if end_address > image.size_of_image {
+            return Err(Pe64Error::Malformed("exception end"));
+        }
+        if image.section_at(begin_address).is_none() {
+            return Err(Pe64Error::Malformed("exception begin section"));
+        }
+        if image.section_at(unwind_info_address).is_none() {
+            return Err(Pe64Error::Malformed("exception unwind section"));
+        }
+        out.push(RuntimeFunction {
+            begin_address,
+            end_address,
+            unwind_info_address,
+        });
+    }
+    Ok(out)
+}
+
+/// Parse `UNWIND_INFO` for a runtime function. Bounds-checked; read-only.
+pub fn unwind_info(image: &Pe64Image, function: &RuntimeFunction) -> Result<UnwindInfo, Pe64Error> {
+    let base = function.unwind_info_address;
+    let header = image
+        .read_rva(base, UNWIND_INFO_HEADER_SIZE)
+        .ok_or(Pe64Error::Malformed("unwind header"))?;
+    let version = header[0] & 0x07;
+    let flags = header[0] >> 3;
+    let size_of_prolog = header[1];
+    let count_of_codes = header[2];
+    let frame_register = header[3] & 0x0F;
+    let frame_offset = header[3] >> 4;
+
+    let padded = (count_of_codes as usize + 1) & !1;
+    let codes_len = padded * UNWIND_CODE_SIZE;
+    let after_codes = base
+        .checked_add(UNWIND_INFO_HEADER_SIZE as u32)
+        .and_then(|v| v.checked_add(codes_len as u32))
+        .ok_or(Pe64Error::Malformed("unwind codes overflow"))?;
+    let raw = image
+        .read_rva(
+            base.checked_add(UNWIND_INFO_HEADER_SIZE as u32)
+                .ok_or(Pe64Error::Malformed("unwind codes"))?,
+            codes_len,
+        )
+        .ok_or(Pe64Error::Malformed("unwind codes"))?;
+    let mut codes = Vec::with_capacity(count_of_codes as usize);
+    for i in 0..count_of_codes as usize {
+        codes.push(UnwindCode {
+            code_offset: raw[i * 2],
+            unwind_op_and_info: raw[i * 2 + 1],
+        });
+    }
+
+    let mut exception_handler = None;
+    let mut handler_data_rva = None;
+    if flags & (UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER) != 0 {
+        let h = image
+            .read_rva(after_codes, 4)
+            .ok_or(Pe64Error::Malformed("unwind handler"))?;
+        exception_handler = Some(u32::from_le_bytes([h[0], h[1], h[2], h[3]]));
+        handler_data_rva = Some(after_codes + 4);
+    }
+
+    let mut chained = None;
+    if flags & UNW_FLAG_CHAININFO != 0 {
+        let c = image
+            .read_rva(after_codes, RUNTIME_FUNCTION_ENTRY_SIZE)
+            .ok_or(Pe64Error::Malformed("unwind chained entry"))?;
+        chained = Some(RuntimeFunction {
+            begin_address: u32::from_le_bytes([c[0], c[1], c[2], c[3]]),
+            end_address: u32::from_le_bytes([c[4], c[5], c[6], c[7]]),
+            unwind_info_address: u32::from_le_bytes([c[8], c[9], c[10], c[11]]),
+        });
+    }
+
+    Ok(UnwindInfo {
+        version,
+        flags,
+        size_of_prolog,
+        count_of_codes,
+        frame_register,
+        frame_offset,
+        codes,
+        exception_handler,
+        handler_data_rva,
+        chained,
+    })
+}
